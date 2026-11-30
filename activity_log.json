@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-29 21:00",
+  "updated": "2026-11-30 09:00",
   "portfolio": [
     {
       "sym": "TSM",
@@ -39,11 +39,11 @@
     }
   ],
   "inf": {
-    "kr_count": 38,
+    "kr_count": 34,
     "kr_sources": [
       "연합뉴스"
     ],
-    "us_count": 24,
+    "us_count": 25,
     "us_sources": [
       "CNBC",
       "MarketWatch"
