@@ -1,41 +1,41 @@
 {
-  "updated": "2026-12-02 21:00",
+  "updated": "2026-12-03 09:00",
   "portfolio": [
     {
       "sym": "TSM",
       "name": "TSMC",
-      "price": 378.32,
-      "chg": 3.54
+      "price": 370.61,
+      "chg": -2.04
     },
     {
       "sym": "MU",
       "name": "Micron",
-      "price": 731.58,
-      "chg": 5.96
+      "price": 719.51,
+      "chg": -1.65
     },
     {
       "sym": "GGLL",
       "name": "Alphabet 2x",
-      "price": 71.41,
-      "chg": 3.46
+      "price": 67.41,
+      "chg": -5.6
     },
     {
       "sym": "IEMG",
       "name": "신흥국 ETF",
-      "price": 73.59,
-      "chg": 1.15
+      "price": 73.07,
+      "chg": -0.71
     },
     {
       "sym": "SPY",
       "name": "S&P500",
-      "price": 739.05,
-      "chg": 0.84
+      "price": 738.86,
+      "chg": -0.03
     },
     {
       "sym": "QQQ",
       "name": "나스닥100 ETF",
-      "price": 670.01,
-      "chg": 1.8
+      "price": 666.26,
+      "chg": -0.56
     }
   ],
   "inf": {
@@ -53,11 +53,11 @@
     "alerts": []
   },
   "vix": {
-    "value": 19.56,
+    "value": 18.38,
     "state": "🙂 보통 이하"
   },
   "fg": {
-    "value": 31,
+    "value": 32,
     "label": "공포",
     "prev": null
   }
