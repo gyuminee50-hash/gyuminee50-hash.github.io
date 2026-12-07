@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-07 09:00",
+  "updated": "2026-12-07 21:00",
   "portfolio": [
     {
       "sym": "TSM",
@@ -53,7 +53,7 @@
     "alerts": []
   },
   "vix": {
-    "value": 21.67,
+    "value": 21.56,
     "state": "😐 보통"
   },
   "fg": {
