@@ -147,6 +147,8 @@ def build_dashboard():
         subprocess.run(['git', 'commit', '-m',
                         f'dashboard: 결과추적 업데이트 {date.today().isoformat()}'],
                        cwd=REPO_ROOT, capture_output=True, check=True)
+        subprocess.run(['git', 'pull', '--rebase', '--autostash'], cwd=REPO_ROOT,
+                       capture_output=True, check=True)
         subprocess.run(['git', 'push'], cwd=REPO_ROOT,
                        capture_output=True, check=True)
         print('[대시보드] git push 완료')

@@ -129,6 +129,8 @@ def push_sector_data(payload):
         subprocess.run(['git', '-C', REPO_DIR, 'commit', '-m',
                         f'섹터 분석 {payload["updated"]}'],
                        check=True, capture_output=True)
+        subprocess.run(['git', '-C', REPO_DIR, 'pull', '--rebase', '--autostash'],
+                       check=True, capture_output=True)
         subprocess.run(['git', '-C', REPO_DIR, 'push'],
                        check=True, capture_output=True)
         print('  [DES] 섹터 데이터 홈페이지 업로드 완료')

@@ -176,6 +176,8 @@ def push_activity_log(log_data):
         subprocess.run(['git', '-C', REPO_DIR, 'commit', '-m',
                         f'활동 로그 {log_data["updated"]}'],
                        check=True, capture_output=True)
+        subprocess.run(['git', '-C', REPO_DIR, 'pull', '--rebase', '--autostash'],
+                       check=True, capture_output=True)
         subprocess.run(['git', '-C', REPO_DIR, 'push'],
                        check=True, capture_output=True)
         print(f'  [DES] 홈페이지 활동 로그 업로드 완료')
