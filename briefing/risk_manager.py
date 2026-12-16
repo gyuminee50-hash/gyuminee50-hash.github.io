@@ -20,7 +20,7 @@ import groq_client
 from fo_utils import save_status, send as tg_send
 
 BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
-EXCEL_PATH = r'C:\Users\DeskTop\OneDrive\문서\GMCapital_투자일지.xlsx'
+EXCEL_PATH = os.path.join(os.environ.get('OneDrive') or os.path.join(os.path.expanduser('~'), 'OneDrive'), '문서', 'GMCapital_투자일지.xlsx')
 
 with open(os.path.join(BASE_DIR, 'config.json'), 'r', encoding='utf-8') as f:
     _cfg = json.load(f)

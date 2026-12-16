@@ -16,7 +16,8 @@ with open(os.path.join(BASE_DIR, 'config.json'),  'r', encoding='utf-8') as f:
 with open(os.path.join(BASE_DIR, 'config.yaml'), 'r', encoding='utf-8') as f:
     _cfg = yaml.safe_load(f)
 
-HOLDINGS = _cfg['universe']['holdings_watch']
+from holdings import get_tickers
+HOLDINGS = get_tickers()   # 투자일지 메리츠_거래 기준 현재 보유 (자동 갱신)
 JUDGE_MODEL = _cfg['models']['judge']
 
 _HOLDINGS_PROMPT = """\

@@ -1,244 +1,92 @@
 """
-야간 컨설팅 잡 — 매일 밤 23:00 실행
-DB 성적표 분석 → Groq 개선안 ≤3건 생성 → 텔레그램 발송
+주간 신호 성적표 — 매주 일요일 아침 (작업 스케줄러)
+급락 A급 / 급등 신호가 실제로 어땠는지 T+5·T+10 수익과 S&P 대비 초과수익으로 채점해 보여준다.
+
+예전 '야간 컨설팅'은 매일 밤 채점 0건짜리 빈 성적표('적중률 0%, alpha None%')와
+데이터 없이 AI가 지어낸 '도메인 인사이트'를 보내서 폐기. AI 개선안은 채점이 5건 이상 쌓였을 때만 붙인다.
 """
-import json, os, sys, sqlite3, yaml, requests
-from datetime import datetime, timedelta, date
+import json, os, sys, requests
+from datetime import datetime, timedelta
 
 sys.stdout.reconfigure(encoding='utf-8')
 
 import groq_client
-from db_setup import DB_PATH, get_conn
+from db_setup import get_conn
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-with open(os.path.join(BASE_DIR, 'config.json'),  'r', encoding='utf-8') as f:
+with open(os.path.join(BASE_DIR, 'config.json'), 'r', encoding='utf-8') as f:
     _api_cfg = json.load(f)
-with open(os.path.join(BASE_DIR, 'config.yaml'), 'r', encoding='utf-8') as f:
-    _cfg = yaml.safe_load(f)
 
-JUDGE_MODEL = _cfg['models']['judge']
-SCOUT_MODEL = _cfg['models']['scout']
-DOMAINS     = _cfg['insight']['domains']
-
-
-def _rolling_stats(days=30):
-    """최근 N일 통계 딕셔너리 반환."""
-    cutoff = (datetime.now() - timedelta(days=days)).isoformat()
-    conn   = get_conn()
-
-    total = conn.execute(
-        "SELECT COUNT(*) FROM signals WHERE flagged_at>=?", (cutoff,)
-    ).fetchone()[0]
-
-    evaluated = conn.execute(
-        "SELECT COUNT(*) FROM signals s JOIN outcomes o ON s.id=o.signal_id WHERE s.flagged_at>=?",
-        (cutoff,)
-    ).fetchone()[0]
-
-    hit_count = conn.execute(
-        "SELECT COUNT(*) FROM signals s JOIN outcomes o ON s.id=o.signal_id "
-        "WHERE s.flagged_at>=? AND o.verdict='hit'",
-        (cutoff,)
-    ).fetchone()[0]
-
-    miss_count = conn.execute(
-        "SELECT COUNT(*) FROM signals s JOIN outcomes o ON s.id=o.signal_id "
-        "WHERE s.flagged_at>=? AND o.verdict='miss'",
-        (cutoff,)
-    ).fetchone()[0]
-
-    avg_alpha = conn.execute(
-        "SELECT AVG(o.alpha_t5) FROM signals s JOIN outcomes o ON s.id=o.signal_id "
-        "WHERE s.flagged_at>=? AND o.alpha_t5 IS NOT NULL",
-        (cutoff,)
-    ).fetchone()[0]
-
-    avg_rubric = conn.execute(
-        "SELECT AVG(rubric_score) FROM signals WHERE flagged_at>=? AND rubric_score IS NOT NULL",
-        (cutoff,)
-    ).fetchone()[0]
-
-    # 신호유형별 적중률
-    type_stats = conn.execute(
-        """SELECT s.signal_type, COUNT(*) as cnt,
-           SUM(CASE WHEN o.verdict='hit' THEN 1 ELSE 0 END) as hits
-           FROM signals s
-           LEFT JOIN outcomes o ON s.id=o.signal_id
-           WHERE s.flagged_at>=?
-           GROUP BY s.signal_type""",
-        (cutoff,)
-    ).fetchall()
-
-    conn.close()
-
-    hit_rate = (hit_count / evaluated * 100) if evaluated > 0 else 0
-
-    return {
-        'days': days,
-        'total': total,
-        'evaluated': evaluated,
-        'hit_count': hit_count,
-        'miss_count': miss_count,
-        'hit_rate': round(hit_rate, 1),
-        'avg_alpha': round(avg_alpha, 2) if avg_alpha else None,
-        'avg_rubric': round(avg_rubric, 1) if avg_rubric else None,
-        'type_stats': [{'type': r[0], 'count': r[1], 'hits': r[2] or 0} for r in type_stats],
-    }
-
-
-def _recent_signals(n=5):
-    """최근 N개 신호 요약 (컨설팅 컨텍스트용)."""
-    conn  = get_conn()
-    rows  = conn.execute(
-        """SELECT s.ticker, s.signal_type, s.headline, s.rubric_score, o.verdict, o.ret_t5, o.alpha_t5
-           FROM signals s
-           LEFT JOIN outcomes o ON s.id=o.signal_id
-           ORDER BY s.flagged_at DESC LIMIT ?""",
-        (n,)
-    ).fetchall()
-    conn.close()
-    return [{'ticker':r[0],'type':r[1],'headline':r[2],'rubric':r[3],
-             'verdict':r[4],'ret5':r[5],'alpha5':r[6]} for r in rows]
-
-
-_CONSULT_PROMPT = """\
-GM Capital ROY 발굴 시스템의 최근 {days}일 성적표:
-
-총 신호: {total}건
-채점완료: {evaluated}건
-적중률: {hit_rate}%  (기준: T+5 수익 3%+)
-평균 alpha: {avg_alpha}%
-평균 루브릭 점수: {avg_rubric}/10
-
-최근 신호 샘플:
-{recent}
-
-위 데이터를 분석해서 시스템 개선안을 3건 이내로 제안하라.
-각 개선안은 구체적 실행 방법을 포함해야 한다.
-형식:
-개선안1: [제목] — 구체적 내용
-개선안2: [제목] — 구체적 내용
-개선안3: [제목] — 구체적 내용 (없으면 생략)
-
-데이터가 부족하면 (채점 5건 미만) "데이터 부족 — 1주 후 재분석" 으로만 답변"""
-
-_INSIGHT_PROMPT = """\
-도메인: {domain}
-분석 날짜: {today}
-
-{domain} 관점에서 GM Capital의 AI 발굴 시스템에 중요한 트렌드나 리스크가 있는가?
-있다면 1~2문장으로, 없다면 "변화 없음"으로만 답변. 50자 이내."""
+LOOKBACK_DAYS = 90
 
 
 def _send_telegram(text):
-    token   = _api_cfg['telegram_token']
-    chat_id = _api_cfg['telegram_chat_id']
-    requests.post(
-        f'https://api.telegram.org/bot{token}/sendMessage',
-        json={'chat_id': chat_id, 'text': text, 'parse_mode': 'HTML'},
-        timeout=15,
-    )
+    requests.post(f"https://api.telegram.org/bot{_api_cfg['telegram_token']}/sendMessage",
+                  json={'chat_id': _api_cfg['telegram_chat_id'], 'text': text[:4000],
+                        'parse_mode': 'HTML', 'disable_notification': True}, timeout=15)
 
 
-def _log_consult(report_text, suggestions):
-    try:
-        conn = get_conn()
-        conn.execute(
-            "INSERT INTO consult_log (reported_at, report_text, suggestions) VALUES (?,?,?)",
-            (datetime.now().isoformat(), report_text,
-             json.dumps(suggestions, ensure_ascii=False))
-        )
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        print(f'  [컨설팅 로그 오류] {e}')
+def _rows():
+    cutoff = (datetime.now() - timedelta(days=LOOKBACK_DAYS)).isoformat()
+    conn = get_conn()
+    rows = conn.execute(
+        """SELECT s.flagged_at, s.ticker, s.signal_type, s.price_at_flag,
+                  o.ret_t5, o.ret_t10, o.alpha_t5, o.mae
+           FROM signals s LEFT JOIN outcomes o ON s.id = o.signal_id
+           WHERE s.flagged_at >= ? AND s.status != 'stale' AND s.source = 'VolumeScanner'
+           ORDER BY s.flagged_at DESC""", (cutoff,)).fetchall()
+    conn.close()
+    return [dict(zip(('at', 'tk', 'type', 'px', 'r5', 'r10', 'a5', 'mae'), r)) for r in rows]
+
+
+def _summary(rs, label):
+    done = [r for r in rs if r['r5'] is not None]
+    if not rs:
+        return [f'{label}: 신호 0건']
+    out = [f'<b>{label}</b>: 신호 {len(rs)}건 · 채점 {len(done)}건']
+    if done:
+        avg = lambda k: sum(r[k] for r in done if r[k] is not None) / max(1, sum(r[k] is not None for r in done))
+        win = sum(r['r5'] > 0 for r in done) / len(done) * 100
+        out.append(f'  5일 후 평균 {avg("r5"):+.1f}% · 승률 {win:.0f}% · S&P 대비 {avg("a5"):+.1f}%p')
+        if any(r['r10'] is not None for r in done):
+            out.append(f'  10일 후 평균 {avg("r10"):+.1f}%')
+    return out
 
 
 def run_consult():
-    """야간 컨설팅 리포트 생성 + 발송."""
-    print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M")}] 야간 컨설팅 시작...')
+    print(f'[{datetime.now():%Y-%m-%d %H:%M}] 주간 신호 성적표...')
+    rs = _rows()
+    drops = [r for r in rs if r['type'] == '급락A급']
+    surges = [r for r in rs if r['type'] != '급락A급']
 
-    stats   = _rolling_stats(30)
-    recent  = _recent_signals(5)
-    today   = date.today().isoformat()
+    lines = [f'<b>📊 주간 신호 성적표</b>  (최근 {LOOKBACK_DAYS}일)', '']
+    lines += _summary(drops, '📉 급락 A급 (매수 신호)')
+    lines += _summary(surges, '🚀 급등 (참고 신호)')
 
-    # ── 성적표 리포트 ────────────────────────────────────────────────
-    recent_str = '\n'.join(
-        f"- {r['ticker']} [{r['type']}] 루브릭{r['rubric']} "
-        f"→ {r['verdict'] or 'pending'} "
-        f"(T+5={r['ret5']:.1f}% alpha={r['alpha5']:.1f}%)"
-        if r['ret5'] is not None and r['alpha5'] is not None else
-        f"- {r['ticker']} [{r['type']}] 루브릭{r['rubric']} "
-        f"→ {r['verdict'] or 'pending'} (T+5={r['ret5']:.1f}%)"
-        if r['ret5'] is not None else
-        f"- {r['ticker']} [{r['type']}] 루브릭{r['rubric']} → 채점대기"
-        for r in recent
-    )
+    if drops:
+        lines += ['', '<b>급락 A급 신호별</b>']
+        for r in drops[:10]:
+            res = (f"5일 {r['r5']:+.1f}%" + (f" · 10일 {r['r10']:+.1f}%" if r['r10'] is not None else '')
+                   + (f" · 중간 최대 {r['mae']:+.1f}%" if r['mae'] is not None else '')) if r['r5'] is not None else '채점 대기'
+            lines.append(f"• {r['at'][5:10]} {r['tk']} ${r['px']} → {res}")
 
-    # ── 개선안 생성 (70B) ────────────────────────────────────────────
-    suggestions = []
-    try:
-        raw = groq_client.call(
-            _CONSULT_PROMPT.format(
-                days=stats['days'],
-                total=stats['total'],
-                evaluated=stats['evaluated'],
-                hit_rate=stats['hit_rate'],
-                avg_alpha=stats['avg_alpha'] if stats['avg_alpha'] is not None else 'N/A',
-                avg_rubric=stats['avg_rubric'] if stats['avg_rubric'] is not None else 'N/A',
-                recent=recent_str or '(아직 신호 없음)',
-            ),
-            max_tokens=400, temperature=0.3,
-            model=JUDGE_MODEL,
-        )
-        for line in raw.strip().splitlines():
-            if line.startswith('개선안'):
-                suggestions.append(line)
-    except Exception as e:
-        print(f'  [Groq 오류] {e}')
-        suggestions = ['개선안 생성 실패']
-
-    # ── 도메인 인사이트 (8B, 최대 2개) ─────────────────────────────
-    domain_insights = []
-    for domain in DOMAINS[:3]:  # 토큰 절약: 3개만
+    done = [r for r in drops if r['r5'] is not None]
+    if len(done) >= 5:
         try:
-            raw = groq_client.call(
-                _INSIGHT_PROMPT.format(domain=domain, today=today),
-                max_tokens=80, temperature=0.2,
-                model=SCOUT_MODEL,
-            )
-            if '변화 없음' not in raw:
-                domain_insights.append(f'[{domain}] {raw.strip()}')
-        except Exception:
-            pass
+            detail = '\n'.join(f"{r['tk']}: 5일 {r['r5']:+.1f}%, 10일 {r['r10']}, S&P대비 {r['a5']}" for r in done)
+            tip = groq_client.call(
+                '급락 매수 신호(시장 동반 -1%↓ + 이미 약세 종목)의 실제 성적이다.\n' + detail +
+                '\n백테스트 기대치는 20일 후 평균 +2~8%, 승률 58~71%. 실제가 기대치와 맞는지, '
+                '기준을 바꿀 근거가 있는지 한국어 2문장으로. 표본이 적으면 판단 보류라고 말할 것.',
+                max_tokens=250, temperature=0.2)
+            lines += ['', f'🧭 {tip}']
+        except Exception as e:
+            print(f'  [AI 코멘트 실패] {e}')
+    elif not rs:
+        lines += ['', '<i>신호가 없는 건 정상이에요 — A급 급락은 시장 패닉 때만 나옵니다.</i>']
 
-    # ── 텔레그램 발송 ────────────────────────────────────────────────
-    lines = [
-        f'<b>✅ ROY 야간 컨설팅  {today}</b>',
-        '',
-        f'<b>📊 최근 {stats["days"]}일 성적</b>',
-        f'신호 {stats["total"]}건  채점 {stats["evaluated"]}건',
-        f'적중률 {stats["hit_rate"]}%  avg alpha {stats["avg_alpha"]}%',
-        f'avg 루브릭 {stats["avg_rubric"]}/10',
-        '',
-    ]
-
-    if suggestions:
-        lines.append('<b>🔬 개선안</b>')
-        lines.extend(suggestions)
-        lines.append('')
-
-    if domain_insights:
-        lines.append('<b>🌐 도메인 인사이트</b>')
-        lines.extend(domain_insights)
-        lines.append('')
-
-    lines.append('<i>* ROY 자가진화 컨설팅 — 내일 시간 되실 때 검토해주세요</i>')
-
-    report_text = '\n'.join(lines)
-    _send_telegram(report_text)
-    _log_consult(report_text, suggestions)
-    print(f'✅ 야간 컨설팅 발송 완료 (개선안 {len(suggestions)}건)')
+    _send_telegram('\n'.join(lines))
+    print('✅ 주간 성적표 발송')
 
 
 if __name__ == '__main__':

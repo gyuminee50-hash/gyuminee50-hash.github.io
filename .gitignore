@@ -1,3 +1,14 @@
 briefing/config.json
 *.db
 __pycache__/
+briefing/logs/
+# 보유 종목·매매 기록 (홈페이지 저장소는 공개라서 올리지 않음)
+briefing/name_map.json
+briefing/trade_reviews.json
+briefing/*.tmp
+briefing/holdings_watch_state.json
+# 실행 중 생기는 상태·캐시 파일
+briefing/holdings_log.json
+briefing/proposal_history.json
+briefing/scanner_log.json
+briefing/sp500_cache.json

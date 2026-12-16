@@ -23,7 +23,8 @@ with open(os.path.join(BASE_DIR, 'config.json'), 'r', encoding='utf-8') as _f:
 with open(os.path.join(BASE_DIR, 'config.yaml'), 'r', encoding='utf-8') as _f:
     _cfg = yaml.safe_load(_f)
 
-EXCLUDE_HOLDINGS = set(_cfg['universe']['exclude_holdings'])
+from holdings import get_tickers as _held
+EXCLUDE_HOLDINGS = set(_held())   # 보유종목 제외 (투자일지 기준 자동)
 NOVELTY_DAYS     = _cfg['discovery']['novelty_days']
 RUBRIC_THRESHOLD = _cfg['rubric']['threshold']
 SCOUT_MODEL      = _cfg['models']['scout']
@@ -47,9 +48,8 @@ _RUBRIC_KEY_FIX = {'출처신료도': '출처신뢰도', '출처신뢰도_근거
 
 # 발굴 전용 광범위 뉴스 RSS (보유종목 뉴스 아닌 시장 전체 스캔)
 DISCOVERY_FEEDS = [
-    ('Reuters',       'https://feeds.reuters.com/reuters/businessNews'),
-    ('AP',            'https://feeds.apnews.com/apf-business'),
-    ('WSJ',           'https://feeds.a.dj.com/rss/WSJcomUSBusiness.xml'),
+    # Reuters·AP 피드 폐지, WSJ 피드 2025-01 이후 갱신 중단 → CNBC 실적 피드로 교체 (2026-12 확인)
+    ('CNBC Earnings', 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839135'),
     ('CNBC Markets',  'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114'),
     ('MarketWatch',   'https://feeds.content.dowjones.io/public/rss/mw_topstories'),
     ('Investing.com', 'https://www.investing.com/rss/news.rss'),

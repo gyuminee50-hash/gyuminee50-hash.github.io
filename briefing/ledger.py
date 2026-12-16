@@ -1,0 +1,314 @@
+"""
+용돈 가계부 자동 기록 (규민 가계부.xlsx → '카드내역' + '용돈 대시보드')
+
+폰(MacroDroid)이 하나카드·KB국민카드·카카오페이 결제 알림을 비공개 저장소 trade-inbox 에
+제목 '결제' 이슈로 넣으면, 투자일지 프로세스가 5분마다 poll() 을 호출해서:
+  1) 알림 해석 (AI → JSON, 금액은 원문에 실제 있는지 검증)
+  2) 같은 금액이 10분 안에 이미 있으면 중복으로 보고 건너뜀 (카드앱 + 카카오페이 이중 알림)
+  3) 카드내역 시트에 한 줄 추가 → 대시보드는 엑셀 수식이라 열면 자동 계산
+엑셀이 열려 있으면 저장을 못 하므로 이슈를 남겨두고 다음 회차에 재시도.
+"""
+import os, re, json, time, datetime
+from pathlib import Path
+
+import groq_client
+
+LEDGER_PATH = Path(os.environ.get('OneDrive', str(Path.home() / 'OneDrive'))) / '문서' / '규민 가계부.xlsx'
+CARD_SHEET  = '카드내역'
+DASH_SHEET  = '용돈 대시보드'
+CATEGORIES  = ['식비', '카페·간식', '술·모임', '교통', '쇼핑', '생활·통신', '취미·여가', '구독', '기타']
+HEADERS     = ['날짜', '시간', '가게', '금액', '분류', '결제수단', '메모', '알림 원문']
+KST         = datetime.timezone(datetime.timedelta(hours=9))
+
+
+# ── 시트 만들기 (없을 때만) ─────────────────────────────────────────
+def setup(wb):
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.worksheet.datavalidation import DataValidation
+    from openpyxl.formatting.rule import CellIsRule, FormulaRule
+
+    navy, light, yellow = '1F3864', 'EEF3FA', 'FFF2CC'
+    hdr_font = Font(bold=True, color='FFFFFF')
+    thin = Side(style='thin', color='C9D3E3')
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    changed = False
+
+    if CARD_SHEET not in wb.sheetnames:
+        ws = wb.create_sheet(CARD_SHEET, 0)
+        ws.append(HEADERS)
+        for c, w in zip('ABCDEFGH', (12, 8, 24, 12, 12, 14, 20, 60)):
+            ws.column_dimensions[c].width = w
+        for cell in ws[1]:
+            cell.font, cell.fill = hdr_font, PatternFill('solid', fgColor=navy)
+            cell.alignment = Alignment(horizontal='center')
+        ws.freeze_panes = 'A2'
+        dv = DataValidation(type='list', formula1='"' + ','.join(CATEGORIES) + '"', allow_blank=True)
+        ws.add_data_validation(dv)
+        dv.add('E2:E5000')
+        changed = True
+
+    if DASH_SHEET not in wb.sheetnames:
+        d = wb.create_sheet(DASH_SHEET, 0)
+        K = f"'{CARD_SHEET}'"
+        rng = lambda col: f"{K}!${col}:${col}"
+        period = f'{rng("A")},">="&$C$6,{rng("A")},"<="&$E$6'
+        for c, w in zip('ABCDEFGHIJK', (2, 20, 20, 4, 14, 26, 3, 12, 22, 12, 12)):
+            d.column_dimensions[c].width = w
+        d['B2'] = '💰 용돈 대시보드'
+        d['B2'].font = Font(size=18, bold=True, color=navy)
+
+        rows = [
+            (4,  '한 달 용돈',        700000, '#,##0"원"'),
+            (5,  '시작일 (매달 며칠)', 1,     '0"일"'),
+            (6,  '이번 기간',
+                 '=IF(DAY(TODAY())>=C5,DATE(YEAR(TODAY()),MONTH(TODAY()),C5),DATE(YEAR(TODAY()),MONTH(TODAY())-1,C5))',
+                 'm"/"d'),
+            (8,  '쓴 돈',             f'=SUMIFS({rng("D")},{period})', '#,##0"원"'),
+            (9,  '남은 돈',           '=C4-C8', '#,##0"원";[Red]-#,##0"원"'),
+            (10, '사용률',            '=IF(C4=0,0,C8/C4)', '0%'),
+            (11, '남은 날',           '=MAX(0,E6-TODAY()+1)', '0"일"'),
+            (12, '하루에 쓸 수 있는 돈', '=IF(C11=0,0,MAX(0,C9)/C11)', '#,##0"원"'),
+            (13, '기간 경과',         '=MIN(1,(TODAY()-C6+1)/(E6-C6+1))', '0%'),
+            (14, '페이스',
+                 '=IF(C10>C13+0.05,"⚠️ 쓰는 속도가 빨라요",IF(C10<C13-0.05,"👍 여유 있어요","🙂 딱 맞게 쓰는 중"))', None),
+        ]
+        for r, label, val, fmt in rows:
+            d[f'B{r}'], d[f'C{r}'] = label, val
+            d[f'B{r}'].font = Font(bold=True, color='404040')
+            if fmt:
+                d[f'C{r}'].number_format = fmt
+            d[f'C{r}'].alignment = Alignment(horizontal='right')
+        d['D6'], d['E6'] = '~', '=EDATE(C6,1)-1'
+        d['E6'].number_format = 'm"/"d'
+        for r in (4, 5):
+            d[f'C{r}'].fill = PatternFill('solid', fgColor=yellow)       # 입력 칸
+        d['F4'] = '← 노란 칸은 직접 바꿔도 돼요'
+        d['F4'].font = Font(italic=True, color='808080', size=9)
+        d['C9'].font = Font(size=16, bold=True, color=navy)
+        d['C14'].alignment = Alignment(horizontal='left')
+        d['E10'] = '=REPT("█",MIN(20,ROUND(C10*20,0)))&REPT("░",MAX(0,20-ROUND(C10*20,0)))'
+        d['E10'].font = Font(color='2F75B5')
+        d.merge_cells('E10:F10')
+
+        # 분류별
+        d['B16'], d['C16'], d['D16'], d['E16'] = '분류', '금액', '', '비중'
+        for i, cat in enumerate(CATEGORIES):
+            r = 17 + i
+            d[f'B{r}'] = cat
+            d[f'C{r}'] = f'=SUMIFS({rng("D")},{rng("E")},B{r},{period})'
+            d[f'C{r}'].number_format = '#,##0'
+            d[f'E{r}'] = f'=IF($C$8=0,0,C{r}/$C$8)'
+            d[f'E{r}'].number_format = '0%'
+            d[f'F{r}'] = f'=REPT("▇",ROUND(E{r}*20,0))'
+            d[f'F{r}'].font = Font(color='2F75B5')
+        last_cat = 16 + len(CATEGORIES)
+        r = last_cat + 1
+        d[f'B{r}'] = '(분류 없음)'
+        d[f'C{r}'] = f'=C8-SUM(C17:C{last_cat})'
+        d[f'C{r}'].number_format = '#,##0'
+
+        # 월별 지출 (최근 6기간)
+        d['H4'], d['I4'], d['J4'] = '기간 시작', '쓴 돈', '남은 돈'
+        for k in range(6):
+            rr = 5 + k
+            d[f'H{rr}'] = f'=EDATE($C$6,-{k})'
+            d[f'H{rr}'].number_format = 'yy"/"m"/"d'
+            d[f'I{rr}'] = (f'=SUMIFS({rng("D")},{rng("A")},">="&H{rr},{rng("A")},"<"&EDATE(H{rr},1))')
+            d[f'I{rr}'].number_format = '#,##0'
+            d[f'J{rr}'] = f'=$C$4-I{rr}'
+            d[f'J{rr}'].number_format = '#,##0;[Red]-#,##0'
+
+        # 최근 결제 10건
+        d['H13'], d['I13'], d['J13'], d['K13'] = '최근 결제', '가게', '금액', '분류'
+        n = f"COUNTA({rng('A')})"
+        for k in range(1, 11):
+            rr = 13 + k
+            for col, src in zip('HIJK', 'ACDE'):
+                d[f'{col}{rr}'] = f'=IF({n}-{k}<1,"",INDEX({rng(src)},{n}-{k}+1))'
+            d[f'H{rr}'].number_format = 'm"/"d'
+            d[f'J{rr}'].number_format = '#,##0'
+
+        for cell_range in ('B16:F16', 'H4:J4', 'H13:K13'):
+            for row in d[cell_range]:
+                for cell in row:
+                    cell.font, cell.fill = hdr_font, PatternFill('solid', fgColor=navy)
+                    cell.alignment = Alignment(horizontal='center')
+        for row in d['B4:C14']:
+            for cell in row:
+                cell.border = box
+        d.conditional_formatting.add('C9', CellIsRule(operator='lessThan', formula=['0'],
+                                     fill=PatternFill('solid', fgColor='F8D7DA')))
+        d.sheet_view.showGridLines = False
+        changed = True
+
+    if changed:
+        # 대시보드 → 카드내역 순서로 맨 앞에
+        order = [DASH_SHEET, CARD_SHEET]
+        wb._sheets.sort(key=lambda s: order.index(s.title) if s.title in order else 99)
+        wb.active = 0
+    return changed
+
+
+# ── 알림 해석 ───────────────────────────────────────────────────────
+_PROMPT = """아래는 한국 카드/간편결제 앱의 휴대폰 알림이다. JSON 하나만 출력 (설명 금지).
+{{"종류":"승인|취소|무시","금액":정수(원),"가게":"가맹점명","결제수단":"하나카드|KB국민카드|카카오페이|기타","월":정수,"일":정수,"시":정수,"분":정수,"분류":"{cats}"}}
+- 결제 승인이 아니면(광고, 누적금액 안내, 결제예정 안내, 포인트, 입금) 종류는 "무시".
+- 금액은 이번 결제 금액 (누적/잔여 한도 금액 아님). 날짜·시간이 알림에 없으면 null.
+- 분류는 가게 이름으로 추정 (편의점 간식/음료는 카페·간식, 마트 장보기는 식비, 주점·이자카야는 술·모임).
+알림:
+{text}"""
+
+
+def parse_payment(text):
+    raw = groq_client.call(_PROMPT.format(cats='|'.join(CATEGORIES), text=text[:800]),
+                           max_tokens=200, temperature=0)
+    m = re.search(r'\{.*\}', raw, re.S)
+    if not m:
+        return None
+    j = json.loads(m.group(0))
+    if j.get('종류') not in ('승인', '취소'):
+        return {'skip': True}
+    amt = int(j.get('금액') or 0)
+    if amt <= 0 or str(amt) not in re.sub(r'[,\s]', '', text):
+        return None                                   # 원문에 없는 금액(AI 착오)이면 기록 안 함
+    if j.get('분류') not in CATEGORIES:
+        j['분류'] = '기타'
+    j['금액'] = -amt if j['종류'] == '취소' else amt
+    return j
+
+
+# ── 기록 ────────────────────────────────────────────────────────────
+def _when(j, created_at):
+    now = datetime.datetime.fromisoformat(created_at.replace('Z', '+00:00')).astimezone(KST)
+    try:
+        if j.get('월') and j.get('일'):
+            y = now.year - (1 if int(j['월']) > now.month else 0)    # 12월 알림을 1월에 처리하는 경우
+            return datetime.datetime(y, int(j['월']), int(j['일']),
+                                     int(j.get('시') or now.hour), int(j.get('분') or now.minute))
+    except Exception:
+        pass
+    return now.replace(tzinfo=None)
+
+
+def _is_dup(ws, when, amount):
+    for row in ws.iter_rows(min_row=max(2, ws.max_row - 40), values_only=True):
+        if not row[0] or row[3] != amount:
+            continue
+        try:
+            t = datetime.datetime.combine(row[0].date() if hasattr(row[0], 'date') else row[0],
+                                          datetime.time.fromisoformat(str(row[1])))
+            if abs((t - when).total_seconds()) <= 600:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _normalize(ws, j):
+    pay = j.get('결제수단') or ''
+    j['결제수단'] = ('카카오페이' if '카카오' in pay else '하나카드' if '하나' in pay
+                   else 'KB국민카드' if ('KB' in pay.upper() or '국민' in pay) else pay or '기타')
+    # 같은 가게를 전에 기록한 분류가 있으면 그걸 따름 (엑셀에서 고친 분류가 학습됨)
+    shop = re.sub(r'\s', '', j.get('가게') or '')
+    if shop:
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            if row[2] and re.sub(r'\s', '', str(row[2])) == shop and row[4] in CATEGORIES:
+                j['분류'] = row[4]
+    return j
+
+
+def _append(ws, when, j, text):
+    _normalize(ws, j)
+    r = ws.max_row + 1
+    while r > 2 and ws.cell(r - 1, 1).value is None:
+        r -= 1
+    vals = [when.date(), when.strftime('%H:%M'), j.get('가게', ''), j['금액'], j['분류'],
+            j.get('결제수단', ''), '취소' if j['금액'] < 0 else '', text.replace('\n', ' ')[:300]]
+    for c, v in enumerate(vals, 1):
+        ws.cell(r, c, v)
+    ws.cell(r, 1).number_format = 'yyyy-mm-dd'
+    ws.cell(r, 4).number_format = '#,##0;[Red]-#,##0'
+
+
+_SETUP_DONE = False
+
+
+def poll(lock=None):
+    """'결제' 이슈 처리. 기록한 건수 반환."""
+    import openpyxl, trade_inbox
+    global _SETUP_DONE
+    if not _SETUP_DONE:                     # 대시보드 시트가 없으면 만들어 둠 (엑셀 열려있으면 다음 회차)
+        try:
+            ensure_setup()
+            _SETUP_DONE = True
+            print('  [가계부] 대시보드/카드내역 시트 확인 완료')
+        except PermissionError:
+            pass
+        except Exception as e:
+            print(f'  [가계부] 시트 준비 실패: {e}')
+    try:
+        issues = [i for i in trade_inbox._open_issues() if (i.get('title') or '').strip() == '결제']
+    except Exception as e:
+        print(f'  [가계부] 우편함 조회 실패: {e}')
+        return 0
+    if not issues:
+        return 0
+    try:
+        wb = openpyxl.load_workbook(LEDGER_PATH)
+    except Exception as e:
+        print(f'  [가계부] 엑셀 열기 실패, 다음에 재시도: {e}')
+        return 0
+    setup(wb)
+    ws = wb[CARD_SHEET]
+    done, n = [], 0
+    for it in issues:
+        text = (it.get('body') or '').strip()
+        try:
+            j = parse_payment(text)
+        except Exception as e:
+            print(f'  [가계부] 해석 오류(다음에 재시도): {e}')
+            continue
+        if j is None:
+            done.append((it['number'], '결제 알림 해석 실패 — 기록 안 함'))
+            if re.search(r'승인|결제', text):
+                trade_inbox._tg(f'⚠️ 결제 알림을 못 읽었어요. 가계부에 직접 적어주세요:\n{text[:300]}')
+            continue
+        if j.get('skip'):
+            done.append((it['number'], '결제 아님 — 무시'))
+            continue
+        when = _when(j, it['created_at'])
+        if _is_dup(ws, when, j['금액']):
+            done.append((it['number'], '중복 알림 — 무시'))
+            continue
+        _append(ws, when, j, text)
+        done.append((it['number'], f"기록: {j.get('가게')} {j['금액']:,}원 ({j['분류']})"))
+        n += 1
+    if n or any('무시' not in m for _, m in done):
+        for attempt in range(6):
+            try:
+                wb.save(LEDGER_PATH)
+                break
+            except PermissionError:
+                print(f'  [가계부] 엑셀 열려있음 — {attempt + 1}회 재시도')
+                time.sleep(10)
+        else:
+            print('  [가계부] 저장 실패 — 이슈 유지, 다음에 재시도')
+            return 0
+    for num, msg in done:
+        try:
+            trade_inbox._close(num, msg)
+        except Exception as e:
+            print(f'  [가계부] 이슈 #{num} 닫기 실패: {e}')
+    if n:
+        print(f'  [가계부] {n}건 기록')
+    return n
+
+
+def ensure_setup():
+    """시트만 만들어 두기 (최초 1회)."""
+    import openpyxl
+    wb = openpyxl.load_workbook(LEDGER_PATH)
+    if setup(wb):
+        wb.save(LEDGER_PATH)
+        return True
+    return False

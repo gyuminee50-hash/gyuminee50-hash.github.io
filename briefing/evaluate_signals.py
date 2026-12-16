@@ -78,7 +78,10 @@ def evaluate_pending_signals():
         p3  = _price_on(ticker, t3)
         p5  = _price_on(ticker, t5)
         p10 = _price_on(ticker, t10) if today >= t10 else None
-        pb5 = _price_on(benchmark or 'SPY', t5) if benchmark else None
+        pb5 = _price_on(benchmark or 'SPY', t5)
+        if bench_flag is None:                     # 예전 신호는 기준가가 안 남아 있음 → 신호일 종가로 보충
+            bench_flag = _price_on(benchmark or 'SPY', flag_date)
+            conn.execute("UPDATE signals SET bench_at_flag=? WHERE id=?", (bench_flag, sig_id))
 
         def _ret(p):
             if p is None or price_flag is None or price_flag == 0:
@@ -123,10 +126,11 @@ def evaluate_pending_signals():
              datetime.now().isoformat()))
 
         # signals 상태 업데이트
-        conn.execute("UPDATE signals SET status='evaluated' WHERE id=?", (sig_id,))
+        if p10 is not None:   # T+10까지 다 채점되면 완료 (전엔 T+5에서 끝내 T+10이 영영 비었음)
+            conn.execute("UPDATE signals SET status='evaluated' WHERE id=?", (sig_id,))
         conn.commit()
 
-        print(f'  [{ticker}] 채점 완료: T+5={ret5:.1f}% alpha={alpha5:.1f}% → {verdict}' if ret5 is not None else f'  [{ticker}] 가격 데이터 없음')
+        print(f'  [{ticker}] 채점 완료: T+5={ret5:.1f}% alpha={alpha5 if alpha5 is None else round(alpha5, 1)}% → {verdict}' if ret5 is not None else f'  [{ticker}] 가격 데이터 없음')
         updated += 1
 
     conn.close()

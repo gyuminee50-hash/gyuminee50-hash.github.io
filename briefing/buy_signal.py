@@ -24,7 +24,8 @@ with open(os.path.join(BASE_DIR, 'config.json'), 'r', encoding='utf-8') as f:
 with open(os.path.join(BASE_DIR, 'config.yaml'), 'r', encoding='utf-8') as f:
     _ycfg = yaml.safe_load(f)
 
-EXCLUDE = set(_ycfg['universe']['exclude_holdings'])  # 보유종목 제외
+from holdings import get_tickers as _held
+EXCLUDE = set(_held())  # 보유종목 제외 (투자일지 기준 자동)
 
 # ── 상수 ──────────────────────────────────────────────────────────────
 DRAWDOWN_THRESHOLD = -15.0   # 20일 고점 대비 낙폭

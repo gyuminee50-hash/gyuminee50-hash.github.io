@@ -21,10 +21,11 @@ with open(os.path.join(BASE_DIR, 'config.json'), 'r', encoding='utf-8') as f:
 with open(os.path.join(BASE_DIR, 'config.yaml'), 'r', encoding='utf-8') as f:
     _ycfg = yaml.safe_load(f)
 
-HOLDINGS = _ycfg['universe']['holdings_watch']   # [TSM, MU, GGLL, IEMG, SPY, QQQ]
+from holdings import get_tickers, LEVERAGED
+HOLDINGS = get_tickers()   # 투자일지 메리츠_거래 기준 현재 보유 (자동 갱신)
 
-# 레버리지 ETF는 RSI 기준 낮춤 (2x 이므로 더 빨리 과매수 도달)
-RSI_THRESHOLD = {sym: (65 if sym == 'GGLL' else 70) for sym in HOLDINGS}
+# 레버리지 ETF는 RSI 기준 낮춤 (2~3x 이므로 더 빨리 과매수 도달)
+RSI_THRESHOLD = {sym: (65 if sym in LEVERAGED else 70) for sym in HOLDINGS}
 
 
 # ── 유틸 ──────────────────────────────────────────────────────────────

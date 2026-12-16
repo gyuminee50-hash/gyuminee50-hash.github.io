@@ -18,7 +18,7 @@ import requests
 import groq_client
 
 BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
-ONEDRIVE   = r'C:\Users\DeskTop\OneDrive\문서'
+ONEDRIVE   = os.path.join(os.environ.get('OneDrive') or os.path.join(os.path.expanduser('~'), 'OneDrive'), '문서')
 EXCEL_PATH = os.path.join(ONEDRIVE, 'GMCapital_투자일지.xlsx')
 
 # ── 컬러 ─────────────────────────────────────────────────────────
@@ -771,6 +771,11 @@ def process_all():
             update_positions(wb, '미래에셋_거래', '미래에셋_포지션', False, {})
             update_positions(wb, '메리츠_거래',   '메리츠_포지션',   True,  prices)
             update_dashboard_rate(wb, rate)
+            try:
+                import principal
+                principal.update(wb, prices, rate)      # 투자원금 기준 수익률
+            except Exception as e:
+                print(f'  [투자원금] {e}')
 
             for attempt in range(8):
                 try:
@@ -801,6 +806,26 @@ class ExcelHandler(FileSystemEventHandler):
             print(f'\n[감지] 파일변경 → 재처리')
             threading.Thread(target=process_all, daemon=True).start()
 
+def _inbox_loop():
+    """체결 알림 우편함(trade-inbox) 5분마다 확인 → 메리츠_거래 자동 기록 + 매매 분석"""
+    import sys as _sys
+    import trade_inbox
+    me = _sys.modules[__name__]
+    while True:
+        try:
+            if trade_inbox.poll(me):
+                process_all()          # 포지션·대시보드 갱신
+        except Exception as e:
+            print(f'  [우편함 오류] {e}')
+            traceback.print_exc()
+        try:
+            import ledger
+            ledger.poll()              # 용돈 가계부 (제목 '결제' 이슈)
+        except Exception as e:
+            print(f'  [가계부 오류] {e}')
+        time.sleep(300)
+
+
 def _price_loop():
     while True:
         time.sleep(3600)
@@ -815,8 +840,13 @@ def main():
             wbc = openpyxl.load_workbook(EXCEL_PATH, read_only=True)
             needs_create = '미래에셋_거래' not in wbc.sheetnames
             wbc.close()
-        except Exception:
-            pass
+        except Exception as e:
+            # 파일이 있는데 못 읽으면(동기화 중/편집 중) 절대 새로 만들지 않음 — 기록 덮어쓰기 방지
+            print(f'[중단] 투자일지를 읽을 수 없음 — 덮어쓰지 않고 종료: {e}')
+            raise SystemExit(1)
+        if needs_create:
+            print('[중단] 투자일지에 미래에셋_거래 시트가 없음 — 덮어쓰지 않고 종료')
+            raise SystemExit(1)
 
     if needs_create:
         print('엑셀 새로 생성 중...')
@@ -836,6 +866,7 @@ def main():
     process_all()
 
     threading.Thread(target=_price_loop, daemon=True).start()
+    threading.Thread(target=_inbox_loop, daemon=True).start()
     observer = Observer()
     observer.schedule(ExcelHandler(), path=ONEDRIVE, recursive=False)
     observer.start()

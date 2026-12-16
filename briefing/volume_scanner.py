@@ -18,7 +18,7 @@ UNIVERSE_CACHE = os.path.join(BASE_DIR, 'sp500_cache.json')
 with open(os.path.join(BASE_DIR, 'config.json'), 'r', encoding='utf-8') as f:
     _cfg = json.load(f)
 
-def _log_signal_db(ticker, price_chg, vol_ratio, price, headline, signal_info):
+def _log_signal_db(ticker, price_chg, vol_ratio, price, headline, signal_info, bench_price=None):
     """signals 테이블에 이상거래량 신호 기록."""
     try:
         from db_setup import DB_PATH, init_db
@@ -29,11 +29,12 @@ def _log_signal_db(ticker, price_chg, vol_ratio, price, headline, signal_info):
         headline_str = signal_info.get('신호내용', f'{ticker} {price_chg:+.1f}%') if signal_info else f'{ticker} {price_chg:+.1f}%'
         conn.execute(
             """INSERT INTO signals
-               (flagged_at,ticker,market,signal_type,headline,source,reasoning,rubric_score,groq_model,price_at_flag,benchmark)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-            (datetime.now().isoformat(), ticker, 'US', '이상거래량',
+               (flagged_at,ticker,market,signal_type,headline,source,reasoning,rubric_score,groq_model,price_at_flag,benchmark,bench_at_flag)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            # 미국 동부시간으로 기록 (한국 새벽 신호가 다음날로 찍혀 채점이 하루 밀리던 문제)
+            (_now_et().isoformat(timespec='seconds'), ticker, 'US', '급락A급' if price_chg < 0 else '급등',
              headline_str, 'VolumeScanner', reasoning, None,
-             groq_client.MODEL, price, 'SPY')
+             groq_client.MODEL, price, 'SPY', bench_price)
         )
         conn.commit()
         conn.close()
@@ -80,7 +81,11 @@ def get_universe():
 
     # S&P 500
     try:
-        df = pd.read_html('https://en.wikipedia.org/wiki/List_of_S%26P_500_companies')[0]
+        import io
+        html = requests.get('https://en.wikipedia.org/wiki/List_of_S%26P_500_companies',
+                            headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) GMCapitalBot/1.0'},
+                            timeout=20).text
+        df = pd.read_html(io.StringIO(html))[0]
         sp500 = df['Symbol'].str.replace('.', '-', regex=False).tolist()
         tickers.update(sp500)
         print(f'  S&P 500: {len(sp500)}개')
@@ -90,7 +95,9 @@ def get_universe():
 
     # 나스닥 100
     try:
-        tables = pd.read_html('https://en.wikipedia.org/wiki/Nasdaq-100')
+        import io
+        tables = pd.read_html(io.StringIO(requests.get('https://en.wikipedia.org/wiki/Nasdaq-100',
+                              headers={'User-Agent': 'Mozilla/5.0 GMCapitalBot/1.0'}, timeout=20).text))
         ndx_df = next(t for t in tables if 'Ticker' in t.columns or 'Symbol' in t.columns)
         col = 'Ticker' if 'Ticker' in ndx_df.columns else 'Symbol'
         ndx100 = ndx_df[col].str.replace('.', '-', regex=False).tolist()
@@ -108,31 +115,43 @@ def get_universe():
 
 # ── 알림 중복 방지 로그 ──────────────────────────────────────────────
 def _load_log():
+    today = _now_et().date().isoformat()   # 미국 거래일 기준 (한국 자정에 리셋되면 장중 중복 알림)
     try:
         with open(LOG_FILE, 'r', encoding='utf-8') as f:
             log = json.load(f)
-        # 날짜가 다르면 초기화
-        if log.get('date') != date.today().isoformat():
-            return {'date': date.today().isoformat(), 'alerted': []}
+        if log.get('date') != today:
+            return {'date': today, 'alerted': [], 'drops_sent': 0}
+        log.setdefault('drops_sent', 0)
         return log
     except Exception:
-        return {'date': date.today().isoformat(), 'alerted': []}
+        return {'date': today, 'alerted': [], 'drops_sent': 0}
 
 def _save_log(log):
     with open(LOG_FILE, 'w', encoding='utf-8') as f:
         json.dump(log, f)
 
 # ── 유틸 ────────────────────────────────────────────────────────────
+def _now_et():
+    """현재 미국 동부시간 (서머타임 자동)."""
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo('America/New_York'))
+
+
+def _minutes_since_open(et=None):
+    et = et or _now_et()
+    return (et.hour * 60 + et.minute) - (9 * 60 + 30)
+
+
 def _is_market_hours():
-    # pytz 없이 정확한 ET 처리: 미국 동부 DST는 3월 둘째 일~11월 첫째 일
-    utc_now = datetime.now(timezone.utc)
-    # DST 적용 여부: 3/8 ~ 11/1 사이면 EDT(UTC-4), 아니면 EST(UTC-5)
-    y = utc_now.year
-    dst_start = datetime(y, 3,  8, 2, tzinfo=timezone.utc) + timedelta(days=(6 - datetime(y, 3, 8).weekday()) % 7)
-    dst_end   = datetime(y, 11, 1, 2, tzinfo=timezone.utc) + timedelta(days=(6 - datetime(y, 11,1).weekday()) % 7)
-    offset = timedelta(hours=-4) if dst_start <= utc_now < dst_end else timedelta(hours=-5)
-    et = utc_now.astimezone(timezone(offset))
-    return et.weekday() < 5 and 9 <= et.hour < 16
+    """정규장 09:30~16:00 ET (예전엔 09:00부터라 장 시작 전 어제 데이터로 신호가 나갔음)."""
+    et = _now_et()
+    return et.weekday() < 5 and 0 <= _minutes_since_open(et) < 390
+
+
+def _expected_vol_fraction(minutes):
+    """장 시작 후 경과 시간 대비 하루 거래량 중 보통 쌓이는 비율 (장 초반 거래 몰림 감안)."""
+    frac = min(max(minutes, 15), 390) / 390
+    return frac ** 0.75
 
 def send_telegram(text):
     token   = _cfg['telegram_token']
@@ -197,7 +216,7 @@ def _groq_signal_check(ticker, price_chg, vol_ratio):
     """Groq 판단 요청. 급락: 매수 판단, 급등: 선행신호 판단. (has_signal, info_dict) 반환."""
     news = _fetch_ticker_news(ticker)
     if not news:
-        return False, {}
+        return price_chg < 0, {'_type': 'drop'} if price_chg < 0 else {}   # 급락은 뉴스 없어도 신호
     try:
         if price_chg < 0:
             raw = groq_client.call(
@@ -207,9 +226,8 @@ def _groq_signal_check(ticker, price_chg, vol_ratio):
             lines = {l.split(':')[0].strip(): ':'.join(l.split(':')[1:]).strip()
                      for l in raw.strip().splitlines() if ':' in l}
             lines['_type'] = 'drop'
-            # 회피만 제외, 나머지는 통과 (강매수검토/매수검토/모니터링)
-            has = '회피' not in lines.get('매수판단', '회피')
-            return has, lines
+            # 급락은 AI 판단과 무관하게 항상 신호 (AI 판단은 참고 근거로만 표시)
+            return True, lines
         else:
             raw = groq_client.call(
                 _SURGE_CHECK_PROMPT.format(ticker=ticker, chg=price_chg, vol=vol_ratio, news=news),
@@ -222,7 +240,7 @@ def _groq_signal_check(ticker, price_chg, vol_ratio):
             return has, lines
     except Exception as e:
         print(f'    [Groq 판단 오류 {ticker}] {e}')
-        return False, {}
+        return price_chg < 0, {'_type': 'drop'} if price_chg < 0 else {}
 
 
 # ── 스캔 핵심 로직 ───────────────────────────────────────────────────
@@ -231,14 +249,19 @@ def scan_universe(vol_threshold=2.0, price_threshold=3.0):
     거래량 2x 이상 + 주가 3% 이상 + Groq 선행신호 있음 (AND 3가지 동시 충족)
     0건도 정상 — GM Capital 핵심 철학
     """
-    already_alerted = _load_log()['alerted']
+    _log = _load_log()
+    already_alerted = _log['alerted']
+    drop_slots = max(0, MAX_DROPS_PER_DAY - _log['drops_sent'])
     universe = get_universe()
+    et_now   = _now_et()
+    vol_frac = _expected_vol_fraction(_minutes_since_open(et_now))
 
-    print(f'  [{datetime.now().strftime("%H:%M")}] S&P500 {len(universe)}개 종목 스캔 중...')
+    print(f'  [{datetime.now().strftime("%H:%M")}] S&P500 {len(universe)}개 종목 스캔 중... '
+          f'(ET {et_now:%m/%d %H:%M}, 거래량 보정 {vol_frac:.0%})')
     try:
         raw = yf.download(
-            universe,
-            period='25d',
+            universe + ['SPY'],
+            period='1y',   # 200일선 계산용
             interval='1d',
             group_by='ticker',
             auto_adjust=True,
@@ -248,6 +271,15 @@ def scan_universe(vol_threshold=2.0, price_threshold=3.0):
     except Exception as e:
         print(f'  [다운로드 오류] {e}')
         return []
+
+    spy_chg = spy_px = None
+    try:
+        spy = raw['SPY'].dropna()
+        spy_px = float(spy['Close'].iloc[-1])
+        if spy.index[-1].date() == et_now.date():
+            spy_chg = float(spy['Close'].iloc[-1] / spy['Close'].iloc[-2] - 1) * 100
+    except Exception:
+        pass
 
     signals = []
     for ticker in universe:
@@ -259,18 +291,27 @@ def scan_universe(vol_threshold=2.0, price_threshold=3.0):
             df = raw[ticker].dropna()
             if len(df) < 6:
                 continue
+            # 마지막 봉이 '오늘(ET)' 것이 아니면 지난 거래일 데이터 → 신호로 쓰지 않음
+            if df.index[-1].date() != et_now.date():
+                continue
 
             avg_vol    = df['Volume'].iloc[:-1].tail(20).mean()
             today_vol  = df['Volume'].iloc[-1]
             if avg_vol < 500_000 or today_vol == 0:  # 소형주 제외
                 continue
 
-            vol_ratio  = today_vol / avg_vol
+            # 장중엔 거래량이 덜 쌓였으므로 '지금 시각까지 보통 쌓이는 양' 대비로 비교
+            vol_ratio  = today_vol / (avg_vol * vol_frac)
             prev_close = df['Close'].iloc[-2]
             today_close= df['Close'].iloc[-1]
             price_chg  = (today_close - prev_close) / prev_close * 100
 
             if vol_ratio >= vol_threshold and abs(price_chg) >= price_threshold:
+                if price_chg < 0:
+                    ok, why = _drop_gate(df, spy_chg)
+                    if not ok or drop_slots == 0:
+                        print(f'    [{ticker}] {price_chg:+.1f}% 급락 — A급 아님 ({why if not ok else "오늘 한도 소진"})')
+                        continue
                 print(f'    [{ticker}] {price_chg:+.1f}% / {vol_ratio:.1f}x → Groq 선행신호 판단 중...')
                 has_signal, signal_info = _groq_signal_check(ticker, price_chg, vol_ratio)
                 if has_signal:
@@ -280,18 +321,84 @@ def scan_universe(vol_threshold=2.0, price_threshold=3.0):
                         'vol_ratio':   round(vol_ratio, 1),
                         'today_vol':   int(today_vol),
                         'price':       round(today_close, 2),
+                        'prev_close':  round(float(prev_close), 2),
+                        'as_of_et':    et_now.strftime('%m/%d %H:%M'),
+                        'zones':       _buy_zones(df, float(today_close)) if price_chg < 0 else None,
+                        'evidence':    _drop_evidence(df, spy_chg) if price_chg < 0 else [],
+                        'dd60':        _dd60(df),
                         'strength':    vol_ratio * abs(price_chg),
                         'signal_info': signal_info,
                     })
                     _log_signal_db(ticker, price_chg, vol_ratio,
-                                   round(today_close, 2), None, signal_info)
+                                   round(today_close, 2), None, signal_info, spy_px)
                 else:
                     print(f'    [{ticker}] Groq 선행신호 없음 — 제외')
         except Exception:
             continue
 
     signals.sort(key=lambda x: x['strength'], reverse=True)
-    return signals[:3]  # 최대 3개 (진짜 강한 신호만)
+    # 급락(매수 진입)은 하루 최대 MAX_DROPS_PER_DAY개 — 고점 대비 많이 빠진 순 (백테스트상 하루 1개 고를 때 최선)
+    drops  = sorted([x for x in signals if x['price_chg'] < 0], key=lambda x: x['dd60'])[:drop_slots]
+    surges = [x for x in signals if x['price_chg'] >= 0][:2]  # 급등 = 참고 정보
+    return drops + surges
+
+
+# ── 급락 A급 기준 (S&P500+나스닥100 477종목 2년 백테스트, 급락 2,608건) ─────
+# 급락 전체 20일후 +2.4%/승률 57%  →  A급 하루 2개(고점대비 낙폭순) +7.3%/67%, 약 49일(월 2일꼴)
+# 2025년 4월 관세 폭락 제외해도 A급 하루 2개 +5.1%/63% (전체 +1.3%/54%) — 특정 사건 덕만은 아님.
+MAX_DROPS_PER_DAY = 2
+SPY_DROP_GATE = -1.0
+
+def _prev5(df):
+    return float(df['Close'].iloc[-2] / df['Close'].iloc[-7] - 1) * 100
+
+def _below200(df):
+    c = df['Close']
+    return len(c) >= 200 and float(c.iloc[-1]) < float(c.tail(200).mean())
+
+def _dd60(df):
+    return float(df['Close'].iloc[-1] / df['High'].iloc[:-1].tail(60).max() - 1) * 100
+
+def _drop_gate(df, spy_chg):
+    if spy_chg is None:
+        return False, '시장 데이터 없음'
+    if spy_chg > SPY_DROP_GATE:
+        return False, f'시장 {spy_chg:+.1f}% — 개별 하락'
+    if not (_prev5(df) < -3 or _below200(df)):
+        return False, '이미 약세 아님'
+    return True, ''
+
+def _drop_evidence(df, spy_chg):
+    ev = [f'✅ 시장 동반 하락 (S&P {spy_chg:+.1f}%)']
+    p5 = _prev5(df)
+    if p5 < -3:
+        ev.append(f'✅ 직전 5일도 {p5:.1f}% 약세 후 투매')
+    if _below200(df):
+        ev.append('✅ 200일선 아래 (충분히 눌린 상태)')
+    ev.append(f'• 60일 고점 대비 {_dd60(df):.0f}%')
+    ev.append('📊 과거 같은 조건: 20일후 평균 +7%, 승률 67% (25년 4월 폭락 제외 시 +5%, 63%)')
+    return ev
+
+# ── 저가매수 참고가 ──────────────────────────────────────────────────
+def _buy_zones(df, price):
+    """
+    급락 종목의 분할매수 참고가 (지정가 주문용).
+    ATR(14) = 하루 평균 변동폭. 1차는 현재가에서 반 ATR 아래, 2차는 1 ATR 아래 또는 20일 저점 중 높은 쪽.
+    손절 기준은 60일 저점 또는 2 ATR 아래. 신호가 대비 +3% 넘게 오르면 추격 금지.
+    """
+    hist = df.iloc[:-1]
+    tr = (hist['High'] - hist['Low']).combine(
+        (hist['High'] - hist['Close'].shift()).abs(), max).combine(
+        (hist['Low'] - hist['Close'].shift()).abs(), max)
+    atr = float(tr.tail(14).mean())
+    low20, low60 = float(hist['Low'].tail(20).min()), float(hist['Low'].tail(60).min())
+    z1 = price - 0.5 * atr
+    z2 = max(price - atr, low20) if low20 < z1 else price - atr
+    stop = min(low60, price - 2 * atr) if low60 < z2 else price - 2 * atr
+    return {'z1': round(z1, 2), 'z2': round(z2, 2), 'stop': round(stop, 2),
+            'chase': round(price * 1.03, 2), 'atr': round(atr, 2),
+            'low20': round(low20, 2), 'low60': round(low60, 2)}
+
 
 # ── 신호 분류 ────────────────────────────────────────────────────────
 def _signal_type(price_chg):
@@ -327,19 +434,21 @@ def format_alert(signals):
         is_drop = s['price_chg'] < 0
 
         if is_drop:
-            lines.append(f'<b>📉 급락 — 매수검토</b>')
+            lines.append(f'<b>📉 A급 급락 — 매수검토</b>')
             lines.append(
                 f'{icon} <b>{s["ticker"]}</b>  '
                 f'<b>{sign}{s["price_chg"]:.1f}%</b>  |  거래량 {s["vol_ratio"]:.1f}x'
             )
-            if info.get('급락성격'):
-                lines.append(f'성격: {info["급락성격"]}')
-            if info.get('매수판단'):
-                lines.append(f'판단: <b>{info["매수판단"]}</b>')
+            ev = list(s.get('evidence') or [])
             if info.get('이유'):
-                lines.append(f'이유: {info["이유"]}')
-            if info.get('뉴스출처'):
-                lines.append(f'출처: {info["뉴스출처"]}')
+                ev.append(f'📰 뉴스: {info["이유"]}'
+                          + (f' ({info["급락성격"]}, AI판단 {info["매수판단"]})' if info.get('매수판단') else '')
+                          + (f' — {info["뉴스출처"]}' if info.get('뉴스출처') else ''))
+            if ev:
+                lines.append('근거:')
+                lines += [f'  {e}' for e in ev]
+            else:
+                lines.append('근거: 추가 근거 없음 — 급락 신호만')
         else:
             lines.append(f'<b>🚀 급등 — 선행신호</b>')
             lines.append(
@@ -353,11 +462,20 @@ def format_alert(signals):
             if info.get('판단'):
                 lines.append(f'판단: {info["판단"]}')
 
-        lines.append(f'현재가 ${s["price"]}')
+        lines.append(f'가격: 전일종가 ${s.get("prev_close", "?")} → <b>${s["price"]}</b> '
+                     f'(ET {s.get("as_of_et", "?")} 기준, 약 15분 지연)')
+        z = s.get('zones')
+        if z and is_drop:
+            # 백테스트(S&P500 2년, 급락 664건): 1차 지정가 5일내 체결 70%, 20일후 +2.4%(즉시매수 +1.6%).
+            # 단 미체결 종목이 더 많이 오름(+4.9%) → 절반 즉시 + 절반 1차 지정가. 2차까지 오면 성과 나빠짐(+0.9%).
+            lines.append(f'🎯 매수 방법: 절반은 지금, 절반은 1차 <b>${z["z1"]}</b> 지정가 (5일 유효)')
+            lines.append(f'⚠️ ${z["z2"]} 아래로 가면 추가매수 말고 재판단 (하락 지속 신호)')
+            lines.append(f'🛑 손절 기준: ${z["stop"]} 이탈 시  |  하루 평균 변동폭 ${z["atr"]}')
         lines.append('')
 
-    lines.append('<i>* 급락: 회피 제외(강매수검토/매수검토/모니터링 전송)</i>')
+    lines.append('<i>* 급락: A급(시장 동반 하락 + 이미 약세)만 · 하루 최대 2개 · 0건 정상</i>')
     lines.append('<i>  급등: Groq 선행신호 있음만 전송 / 0건 정상</i>')
+    lines.append('<i>  주문 전 메리츠 앱에서 실시간 가격 확인 필수</i>')
     return '\n'.join(lines)
 
 # ── 메인 ────────────────────────────────────────────────────────────
@@ -376,6 +494,7 @@ def run_scan(force=False):
     # 알림 로그 업데이트 (오늘 이미 알린 종목 기록)
     log = _load_log()
     log['alerted'].extend(s['ticker'] for s in signals)
+    log['drops_sent'] += sum(1 for s in signals if s['price_chg'] < 0)
     _save_log(log)
 
     print(f'  신호 {len(signals)}개 감지 → 텔레그램 전송')

@@ -114,7 +114,7 @@ _MACRO_PROMPT = """\
 {headlines}
 
 아래 GM Capital 포트폴리오에 미치는 영향을 한국어로 분석해줘.
-포트폴리오: TSMC(TSM), Micron(MU), GGLL(Alphabet 2x), IEMG, S&P500(SPY), QQQ
+포트폴리오: {portfolio}
 
 출력 형식:
 1. 지표 요약: 실제 수치와 시장 예상 대비 한줄 (30자 이내)
@@ -132,7 +132,7 @@ def _analyze_impact(event_name, headlines):
         return None
     hl_text = '\n'.join(f'- {h}' for h in headlines[:6])
     try:
-        return groq_client.call(_MACRO_PROMPT.format(event=event_name, headlines=hl_text), max_tokens=500)
+        return groq_client.call(_MACRO_PROMPT.format(event=event_name, headlines=hl_text, portfolio=__import__('holdings').portfolio_desc()), max_tokens=500)
     except Exception as e:
         print(f'  [LLM 오류] {e}')
         return None

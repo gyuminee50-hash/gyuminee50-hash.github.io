@@ -28,7 +28,7 @@ _AP_SYSTEM = """\
 
 CEO 규민님 프로필:
 - 계리사 출신 CEO. 미국주식 전문 투자자.
-- 보유: TSM(TSMC), MU(Micron), GGLL(Alphabet 2x 레버리지), IEMG(신흥국ETF), SPY, QQQ
+- 보유: {portfolio}
 - CEO가 이미 직접 파악하는 것: 급등락 종목, 채권금리 방향, 기술적 분석, 선행신호, 차트
 
 역할:
@@ -221,7 +221,7 @@ def get_proposals(count=3):
     try:
         raw = groq_client.call(
             prompt,
-            system=_AP_SYSTEM,
+            system=_AP_SYSTEM.replace('{portfolio}', __import__('holdings').portfolio_desc()),
             max_tokens=1200,
             temperature=0.85,
             model='qwen/qwen3.8-27b',

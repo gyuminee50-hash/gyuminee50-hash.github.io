@@ -11,6 +11,7 @@ from llm_translate import (translate_titles, translate_bullets,
 sys.stdout.reconfigure(encoding='utf-8')
 
 import time as _time
+import groq_client
 import html as _html
 from bs4 import BeautifulSoup
 
@@ -544,10 +545,8 @@ def cred_bar(score):
 
 
 # ── Groq 기반 기사 분석 ([요약]/[선행신호]/[판단]) ───────────────────────
-_PORTFOLIO_DESC = (
-    'TSM(TSMC 파운드리), MU(Micron HBM), GGLL(Alphabet 2x레버리지), '
-    'IEMG(신흥국ETF), SPYM(S&P500 ETF), QLD(나스닥100 2x레버리지)'
-)
+from holdings import portfolio_desc as _pdesc
+_PORTFOLIO_DESC = _pdesc()   # 투자일지(메리츠_거래) 기준 자동
 
 _GROQ_ANALYSIS_PROMPT = """\
 기사 제목: {title}

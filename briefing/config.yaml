@@ -1,6 +1,6 @@
 universe:
-  exclude_holdings: [TSM, MU, GGLL, IEMG, SPY, QQQ]
-  holdings_watch:   [TSM, MU, GGLL, IEMG, SPY, QQQ]
+  exclude_holdings: [MU, TSM, IEMG, NVDA, SPYM, SOXL, QLD, GGLL]   # 미사용 — holdings.py 가 자동 계산
+  holdings_watch:   [MU, TSM, IEMG, NVDA, SPYM, SOXL, QLD, GGLL]   # 비상용 — 실제는 투자일지에서 자동 계산 (holdings.py)
 
 discovery:
   absolute_threshold: 7    # 루브릭 총점 이 이상이면 전부 발송 (개수 상한 없음)
