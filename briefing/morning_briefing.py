@@ -550,32 +550,33 @@ _PORTFOLIO_DESC = _pdesc()   # 투자일지(메리츠_거래) 기준 자동
 
 _GROQ_ANALYSIS_PROMPT = """\
 기사 제목: {title}
-기사 요약: {summary}
-GM Capital 보유종목: {portfolio}
+기사 내용: {summary}
+내 보유종목: {portfolio}
 
-아래 형식으로만 응답. 다른 텍스트 없이:
+이 기사가 내 보유종목에 주는 영향을 판단해라. 아래 2줄 형식으로만 답하고 다른 텍스트 금지:
 
-[요약] 핵심 2~3줄
-[선행신호] 있음 — 구체 내용 / 없음
-[판단] 매수관심 / 관망 / 모니터링 / 판단불가
+💼 영향: <티커들> <↑ 또는 ↓ 또는 ↕> — <이유 한 문장>
+👀 체크: <앞으로 확인할 지표·일정·가격 한 문장>
 
 원칙:
-- 선행신호: 주가에 아직 미반영된 정보일 때만 있음
-- 보유종목과 관련 없으면 판단불가
-- 애매하면 판단불가 (억지 결론 금지)"""
+- 직접 관련 종목이 없어도 금리·지수·반도체·환율 등 경로로 영향이 있으면 그 경로를 적어라 (예: 금리↑ → 성장주·레버리지ETF 부담)
+- 정말 어떤 경로로도 영향이 없을 때만 첫 줄을 "💼 영향: 거의 없음 — <이유>" 로 쓰고 둘째 줄은 생략
+- 기사에 없는 사실을 지어내지 말 것"""
 
 def get_groq_analysis(title, summary=''):
     try:
         raw = groq_client.call(
             _GROQ_ANALYSIS_PROMPT.format(
                 title=title,
-                summary=(summary[:400] if summary else '없음'),
+                summary=(summary[:900] if summary else '없음'),
                 portfolio=_PORTFOLIO_DESC,
             ),
-            max_tokens=280,
+            max_tokens=220,
             temperature=0.2,
         )
-        return raw.strip()
+        raw = re.sub(r'<think>.*?</think>', '', raw, flags=re.S).strip()
+        keep = [l.strip() for l in raw.splitlines() if l.strip().startswith(('💼', '👀'))]
+        return '\n'.join(keep[:2])
     except Exception as e:
         print(f'    [Groq 분석 오류] {e}')
         return ''
@@ -733,7 +734,7 @@ def format_message(kr, us):
         for b in bullets_ko:
             lines.append(f"• {h(b)}")
 
-        analysis = get_groq_analysis(a['title'], a['summary'])
+        analysis = get_groq_analysis(a['title'], ' '.join(bullets_ko) or a['summary'])
         if analysis:
             lines.append(f"<i>{h(analysis)}</i>")
         lines.append(f'<a href="{a["link"]}">▶ 기사 보기</a>')
@@ -760,7 +761,7 @@ def format_message(kr, us):
             lines.append(f"• {h(b)}")
         _time.sleep(0.5)
 
-        analysis_us = get_groq_analysis(a['title'], a['summary'])
+        analysis_us = get_groq_analysis(a['title'], ' '.join(bullets) or a['summary'])
         if analysis_us:
             lines.append(f"<i>{h(analysis_us)}</i>")
         lines.append(f'<a href="{a["link"]}">▶ 원문 보기</a>')

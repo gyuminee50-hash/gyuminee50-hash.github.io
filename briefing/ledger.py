@@ -13,7 +13,8 @@ from pathlib import Path
 
 import groq_client
 
-LEDGER_PATH = Path(os.environ.get('OneDrive', str(Path.home() / 'OneDrive'))) / '문서' / '규민 가계부.xlsx'
+import paths
+LEDGER_PATH = Path(paths.household())
 CARD_SHEET  = '카드내역'
 DASH_SHEET  = '용돈 대시보드'
 CATEGORIES  = ['식비', '카페·간식', '술·모임', '교통', '쇼핑', '생활·통신', '취미·여가', '구독', '기타']

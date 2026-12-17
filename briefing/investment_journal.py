@@ -18,8 +18,9 @@ import requests
 import groq_client
 
 BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
-ONEDRIVE   = os.path.join(os.environ.get('OneDrive') or os.path.join(os.path.expanduser('~'), 'OneDrive'), '문서')
-EXCEL_PATH = os.path.join(ONEDRIVE, 'GMCapital_투자일지.xlsx')
+import paths
+EXCEL_PATH = paths.journal()
+ONEDRIVE   = os.path.dirname(EXCEL_PATH)
 
 # ── 컬러 ─────────────────────────────────────────────────────────
 W      = 'FFFFFF'

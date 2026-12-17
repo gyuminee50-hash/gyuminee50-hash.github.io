@@ -8,8 +8,8 @@ import openpyxl
 import yaml
 
 BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
-EXCEL_PATH = os.path.join(os.environ.get('OneDrive') or os.path.join(os.path.expanduser('~'), 'OneDrive'),
-                          '문서', 'GMCapital_투자일지.xlsx')
+import paths
+EXCEL_PATH = paths.journal()
 LEVERAGED  = {'SOXL', 'QLD', 'GGLL', 'TQQQ', 'UPRO', 'SSO', 'NVDL', 'TSLL', 'USD',
               'FNGU', 'TECL', 'SOXS', 'SQQQ', 'SPXL', 'LABU', 'CONL', 'MSTU'}
 

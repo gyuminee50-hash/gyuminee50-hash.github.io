@@ -15,19 +15,9 @@ _MODEL   = 'qwen/qwen3.8-27b'
 
 
 def _call(prompt):
-    """Groq API 단일 호출"""
-    resp = requests.post(
-        _URL,
-        headers={'Authorization': f'Bearer {_API_KEY}', 'Content-Type': 'application/json'},
-        json={'model': _MODEL,
-              'messages': [{'role': 'user', 'content': prompt}],
-              'temperature': 0.3, 'max_tokens': 600},
-        timeout=30
-    )
-    data = resp.json()
-    if 'error' in data:
-        raise Exception(data['error'].get('message', str(data['error'])))
-    return data['choices'][0]['message']['content'].strip()
+    """Groq API 단일 호출 (groq_client 경유 — 분당 한도 초과 시 기다렸다 재시도)"""
+    import groq_client
+    return groq_client.call(prompt, max_tokens=600, temperature=0.3)
 
 
 def _parse_numbered(text, expected=None):

@@ -140,7 +140,7 @@ def intraday_check(force=False):
     lines = [f'<b>🚨 보유종목 알림</b>  (ET {et:%m/%d %H:%M}, 약 15분 지연)']
     for tk, h, s, reasons in alerts:
         pl = (s['price'] / h['avg'] - 1) * 100 if h['avg'] else 0
-        lines += ['', f"<b>{tk}</b> ${s['price']:.2f} ({s['chg']:+.1f}%)  |  보유 {h['qty']:g}주, 손익 {pl:+.1f}%",
+        lines += ['', f"<b>{tk}</b> ${s['price']:.2f} ({s['chg']:+.1f}%)" + (f"  |  보유 {h['qty']:g}주, 손익 {pl:+.1f}%" if h['qty'] else ''),
                   *[f'• {r}' for r in reasons], _diagnose(tk, h, s, reasons)]
     lines.append('\n<i>주문 전 메리츠 앱에서 실시간 가격 확인</i>')
     _tg('\n'.join(lines))
@@ -160,15 +160,15 @@ def morning_checkup():
         total += val
         lev += val if h['leveraged'] else 0
         rows.append((tk, h, s, val, (s['price'] / h['avg'] - 1) * 100 if h['avg'] else 0))
-    if not rows:
-        return ''
+    if not rows or total <= 0:
+        return '\n━━━━━━━━━━\n📊 <b>보유 종목 점검</b>\n⚠️ 투자일지에서 보유 수량을 못 읽어 점검 생략 (파일 위치 확인 필요)'
     cost = sum(h['avg'] * h['qty'] for _, h, _, _, _ in rows)
     table = '\n'.join(f"{tk}{'(레버리지)' if h['leveraged'] else ''}: 종가 ${s['price']:.2f} ({s['chg']:+.1f}%), "
                       f"손익 {pl:+.1f}%, 비중 {val/total*100:.0f}%, 20일 저점 ${s['low20']:.2f} / 고점 ${s['high20']:.2f}"
                       for tk, h, s, val, pl in rows)
     prompt = ("아래는 개인투자자의 미국주식 보유 현황이다. 냉정한 포트폴리오 코치로서 JSON 한 개만 출력.\n"
               f"{table}\n총평가 ${total:,.0f}, 총손익 {(total/cost-1)*100:+.1f}%, 레버리지ETF 비중 {lev/total*100:.0f}%\n"
-              '{"종목":{"티커":"한 줄 진단 (추세·손익·다음 체크포인트)", ...},"총평":"포트폴리오 전체 2문장 (집중·레버리지 위험 포함)"}')
+              '{"종목":{"티커":"한 줄 진단 (추세·손익·다음 체크포인트)", ...},"총평":"포트폴리오 전체 2문장 (집중·레버리지 위험 포함)"}\n과장 금지(파산·즉각 청산 같은 극단 표현 X), 매매 지시보다 확인할 가격·조건 위주로.')
     diag = {}
     try:
         raw = groq_client.call(prompt, max_tokens=900, temperature=0.3)
