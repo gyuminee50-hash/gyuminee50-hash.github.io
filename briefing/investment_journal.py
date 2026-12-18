@@ -827,6 +827,11 @@ def _inbox_loop():
             ledger.poll()              # 용돈 가계부 (제목 '결제' 이슈)
         except Exception as e:
             print(f'  [가계부 오류] {e}')
+        try:
+            import idea_feedback
+            idea_feedback.poll()       # 개선 제안 버튼(👍🤔👎)·답장 기록
+        except Exception as e:
+            print(f'  [제안 반응 오류] {e}')
         time.sleep(300)
 
 

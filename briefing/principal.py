@@ -2,6 +2,9 @@
 투자원금 기준 수익률 (투자일지 '투자원금' 시트)
 
 - A~D열: 계좌에 넣은 돈 기록 (시작잔고 + 메리츠 입금 - 출금)
+- E열: 같은 돈의 달러 금액. 메리츠 예수금은 달러로 들고 있으므로 예수금은 달러로 계산하고
+  원화는 현재 환율로 환산해서 보여준다 (메리츠 앱 '외화추정예수금'과 같은 방식).
+  입금 행의 E열이 비어 있으면 기록 시점 환율로 한 번 채우고 그 뒤로는 고정.
 - 수익률은 예수금을 뺀 '실제 투자 중인 돈' 기준 (update() 설명 참고), 예수금은 따로 표시
 입금/출금 행은 메리츠 알림으로 자동 추가되고, 직접 적어도 된다 (C열 금액, 출금은 음수).
 """
@@ -67,40 +70,53 @@ def update(wb, prices, rate):
     수익률은 '실제로 주식에 들어간 돈' 기준 (예수금은 따로 표시, 수익률 계산에서 제외).
       보유 수익률 = (평가액 - 보유분 매입원가) / 보유분 매입원가   ← 메리츠 앱 평가수익률과 같은 개념(원화)
       실현손익   = 매도할 때마다 (매도가 - 평균 매입원가) × 수량 누적
-      예수금     = 입금 합계 - 매수 + 매도 (추정, 수수료 무시)"""
+      예수금     = 달러 기준: 입금($) - 매수($) + 매도($), 원화는 현재 환율로 환산 (수수료 무시)"""
     from openpyxl.styles import Font
     setup(wb)
     ws = wb[SHEET]
-    deposits = sum(float(r[2]) for r in ws.iter_rows(min_row=2, values_only=True)
-                   if r and isinstance(r[2], (int, float)))
+    ws['E1'].value = '달러($)'
+    ws.column_dimensions['E'].width = 12
+    start_usd = sum(float(r[4] or 0) * float(r[5] or 0)                  # 12/16 잔고기준 시작분 (달러 원가)
+                    for r in wb[TRADES].iter_rows(min_row=3, values_only=True)
+                    if r and r[1] == '매수' and '잔고기준' in str(r[7] or ''))
+    cash_in_usd = 0.0
+    for row in ws.iter_rows(min_row=2, max_col=5):
+        kind, krw, usd = row[1].value, row[2].value, row[4]
+        if not isinstance(krw, (int, float)):
+            continue
+        if usd.value is None:                                            # 처음 보는 행: 달러 금액 고정
+            usd.value = round(start_usd, 2) if kind == '시작잔고' else round(krw / rate, 2)
+            usd.number_format = '#,##0.00;[Red]-#,##0.00'
+        cash_in_usd += float(usd.value)
     pos = {}                      # tk -> [수량, 원화 매입원가 합]
-    realized = buys = sells = 0.0
+    realized = buys_usd = sells_usd = 0.0
     for s_, tk, p, q, r in _trade_rows(wb):
         qty, cost = pos.get(tk, [0.0, 0.0])
         if s_ == '매수':
             pos[tk] = [qty + q, cost + q * p * r]
-            buys += q * p * r
+            buys_usd += q * p
         else:
             avg = cost / qty if qty else 0
             sold = min(q, qty)
-            realized += sold * (p * r - avg)
+            realized += sold * (p * (r or rate) - avg)
             pos[tk] = [qty - sold, cost - sold * avg]
-            sells += q * p * r
+            sells_usd += q * p
     held_cost = sum(c for q, c in pos.values() if q > 0)
     value = sum(q * float(prices.get(tk) or 0) * rate for tk, (q, c) in pos.items() if q > 0)
-    cash = deposits - buys + sells
+    cash_usd = cash_in_usd - buys_usd + sells_usd
+    cash = cash_usd * rate
     unreal = value - held_cost
     rows = [('투자 중인 원금', held_cost), ('주식 평가액', value),
             ('평가손익', unreal), ('보유 수익률', unreal / held_cost if held_cost else 0),
             ('실현손익(누적)', realized),
             ('총 투자손익', unreal + realized),
-            ('예수금(추정)', cash), ('계좌 총액', value + cash),
+            ('예수금($)', cash_usd), ('예수금(원 환산)', cash), ('계좌 총액', value + cash),
             ('환율', rate), ('갱신', datetime.datetime.now().strftime('%m/%d %H:%M'))]
     for i in range(2, 14):                               # 예전 요약 지우기
         ws.cell(i, 6).value = ws.cell(i, 7).value = None
     for i, (label, v) in enumerate(rows, start=2):
         ws.cell(i, 6, label).font = Font(bold=True)
-        c = ws.cell(i, 7, v if not isinstance(v, float) else round(v, 4 if '률' in label else 1 if label == '환율' else 0))
+        c = ws.cell(i, 7, v if not isinstance(v, float) else round(v, 4 if '률' in label else 1 if label == '환율' else 2 if '($)' in label else 0))
         c.number_format = ('0.00%' if '률' in label else '#,##0.0' if label == '환율'
-                           else '@' if label == '갱신' else '#,##0;[Red]-#,##0')
+                           else '@' if label == '갱신' else '$#,##0.00' if '($)' in label else '#,##0;[Red]-#,##0')
         c.font = Font(bold=label in ('보유 수익률', '총 투자손익'), size=12 if label in ('보유 수익률', '총 투자손익') else 11)
