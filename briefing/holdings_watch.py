@@ -69,6 +69,16 @@ def _snapshot(tickers):
     return out
 
 
+def _pl(h, price, rate):
+    """원화 기준 손익률(%) — 메리츠 앱 수익률과 같은 계산 (주가 변화 + 환율 변화).
+    매입환율을 모르면 달러 기준."""
+    if not h.get('avg'):
+        return 0.0
+    if h.get('fx') and rate:
+        return (price * rate / (h['avg'] * h['fx']) - 1) * 100
+    return (price / h['avg'] - 1) * 100
+
+
 def _news(tk, n=3):
     import xml.etree.ElementTree as X
     try:
@@ -79,10 +89,10 @@ def _news(tk, n=3):
         return ''
 
 
-def _diagnose(tk, h, s, reasons):
-    pl = (s['price'] / h['avg'] - 1) * 100 if h['avg'] else 0
+def _diagnose(tk, h, s, reasons, rate=0):
+    pl = _pl(h, s['price'], rate)
     prompt = (f"보유종목 {tk}({h['name']}{', 레버리지ETF' if h['leveraged'] else ''}) 알림 사유: {', '.join(reasons)}.\n"
-              f"오늘 {s['chg']:+.1f}%, 현재 ${s['price']:.2f}, 평균단가 ${h['avg']:.2f} (손익 {pl:+.1f}%), "
+              f"오늘 {s['chg']:+.1f}%, 현재 ${s['price']:.2f}, 평균단가 ${h['avg']:.2f} (원화 손익 {pl:+.1f}%), "
               f"20일 저점 ${s['low20']:.2f}.\n뉴스: {_news(tk) or '없음'}\n"
               "한국어 2줄로만: 1줄째 '원인: ...' (뉴스 근거, 모르면 추정이라고 표시), "
               "2줄째 '권고: 유지|모니터링|분할매수 검토|비중축소 검토|손절 검토 중 하나 — 이유'.")
@@ -97,8 +107,10 @@ def intraday_check(force=False):
     if not force and not _market_open(et):
         print('  장외 시간 — 감시 생략')
         return
+    import quotes
     H = get_holdings()
     snap = _snapshot(list(H))
+    rate = quotes.usd_krw()
     st = _load_state()
     today = et.date().isoformat()
     if st.get('date') != today:
@@ -119,7 +131,7 @@ def intraday_check(force=False):
         if s['price'] < s['low20'] and 'low20' not in fired:
             reasons.append(f"20일 저점 ${s['low20']:.2f} 이탈 (추세 이탈)"); fired.append('low20')
         if h['avg']:
-            pl = (s['price'] / h['avg'] - 1) * 100
+            pl = _pl(h, s['price'], rate)
             first = tk not in st['pl_armed']           # 처음 보는 종목: 현재 손실은 기준점으로만 기록
             armed = st['pl_armed'].setdefault(tk, [])
             new = []
@@ -129,7 +141,7 @@ def intraday_check(force=False):
                 elif pl > lv + 5 and lv in armed:
                     armed.remove(lv)                   # 충분히 회복하면 다시 감시
             if new and not first:
-                reasons.append(f'평균단가 대비 {pl:.1f}% (손실 {min(new)}% 선 돌파)')
+                reasons.append(f'원화 손익 {pl:.1f}% (손실 {min(new)}% 선 돌파, 환율 포함)')
         if reasons:
             alerts.append((tk, h, s, reasons))
     _save_state(st)
@@ -139,36 +151,54 @@ def intraday_check(force=False):
         return
     lines = [f'<b>🚨 보유종목 알림</b>  (ET {et:%m/%d %H:%M}, 약 15분 지연)']
     for tk, h, s, reasons in alerts:
-        pl = (s['price'] / h['avg'] - 1) * 100 if h['avg'] else 0
+        pl = _pl(h, s['price'], rate)
         lines += ['', f"<b>{tk}</b> ${s['price']:.2f} ({s['chg']:+.1f}%)" + (f"  |  보유 {h['qty']:g}주, 손익 {pl:+.1f}%" if h['qty'] else ''),
-                  *[f'• {r}' for r in reasons], _diagnose(tk, h, s, reasons)]
+                  *[f'• {r}' for r in reasons], _diagnose(tk, h, s, reasons, rate)]
     lines.append('\n<i>주문 전 메리츠 앱에서 실시간 가격 확인</i>')
     _tg('\n'.join(lines))
     print(f'  알림 {len(alerts)}건 발송')
 
 
 def morning_checkup():
-    """아침 리뷰용 '보유 종목 점검' 텍스트 (텔레그램 HTML)."""
+    """아침 리뷰용 '보유 종목 점검' 텍스트 (텔레그램 HTML).
+    금액·손익은 메리츠 앱 '해외주식 잔고'와 같은 기준:
+      평가 = 최근 체결가(시간외 포함) × 수량 × 현재 환율
+      손익 = 평가 - 매입금액(매입 당시 환율), 주가 몫 + 환율 몫으로 나눠 표시"""
+    import quotes
     H = get_holdings()
-    snap = _snapshot(list(H))
-    rows, total, lev = [], 0.0, 0.0
+    tks = list(H)
+    snap, last, rate = _snapshot(tks), quotes.latest_prices(tks), quotes.usd_krw()
+    rows = []
     for tk, h in H.items():
         s = snap.get(tk)
-        if not s:
+        if not s or not h['qty']:
             continue
-        val = s['price'] * h['qty']
-        total += val
-        lev += val if h['leveraged'] else 0
-        rows.append((tk, h, s, val, (s['price'] / h['avg'] - 1) * 100 if h['avg'] else 0))
-    if not rows or total <= 0:
+        px = last.get(tk) or s['price']
+        fx = h['fx'] or rate
+        cost = h['avg'] * fx * h['qty']
+        val = px * rate * h['qty']
+        rows.append(dict(tk=tk, h=h, s=s, px=px, ext=(px / s['price'] - 1) * 100,
+                         cost=cost, val=val, pl=(val / cost - 1) * 100 if cost else 0,
+                         price_pl=(px - h['avg']) * h['qty'] * rate,
+                         fx_pl=(rate - fx) * h['avg'] * h['qty']))
+    if not rows:
         return '\n━━━━━━━━━━\n📊 <b>보유 종목 점검</b>\n⚠️ 투자일지에서 보유 수량을 못 읽어 점검 생략 (파일 위치 확인 필요)'
-    cost = sum(h['avg'] * h['qty'] for _, h, _, _, _ in rows)
-    table = '\n'.join(f"{tk}{'(레버리지)' if h['leveraged'] else ''}: 종가 ${s['price']:.2f} ({s['chg']:+.1f}%), "
-                      f"손익 {pl:+.1f}%, 비중 {val/total*100:.0f}%, 20일 저점 ${s['low20']:.2f} / 고점 ${s['high20']:.2f}"
-                      for tk, h, s, val, pl in rows)
+    cost = sum(r['cost'] for r in rows); val = sum(r['val'] for r in rows)
+    ppl = sum(r['price_pl'] for r in rows); fpl = sum(r['fx_pl'] for r in rows)
+    lev = sum(r['val'] for r in rows if r['h']['leveraged'])
+    for r in rows:
+        r['w'] = r['val'] / val * 100
+
+    table = '\n'.join(f"{r['tk']}{'(레버리지)' if r['h']['leveraged'] else ''}: 정규장 종가 ${r['s']['price']:.2f} "
+                      f"({r['s']['chg']:+.1f}%), 시간외 ${r['px']:.2f} ({r['ext']:+.1f}%), 원화 손익 {r['pl']:+.1f}%, "
+                      f"비중 {r['w']:.0f}%, 20일 저점 ${r['s']['low20']:.2f} / 고점 ${r['s']['high20']:.2f}"
+                      for r in rows)
     prompt = ("아래는 개인투자자의 미국주식 보유 현황이다. 냉정한 포트폴리오 코치로서 JSON 한 개만 출력.\n"
-              f"{table}\n총평가 ${total:,.0f}, 총손익 {(total/cost-1)*100:+.1f}%, 레버리지ETF 비중 {lev/total*100:.0f}%\n"
-              '{"종목":{"티커":"한 줄 진단 (추세·손익·다음 체크포인트)", ...},"총평":"포트폴리오 전체 2문장 (집중·레버리지 위험 포함)"}\n과장 금지(파산·즉각 청산 같은 극단 표현 X), 매매 지시보다 확인할 가격·조건 위주로.')
+              f"{table}\n평가 {val:,.0f}원, 원화 손익 {(val/cost-1)*100:+.1f}% (주가 {ppl:+,.0f}원, 환율 {fpl:+,.0f}원), "
+              f"레버리지ETF 비중 {lev/val*100:.0f}%\n"
+              '{"종목":{"티커":"한 줄 진단 (추세·손익·다음 체크포인트)", ...},"총평":"포트폴리오 전체 2문장 (집중·레버리지 위험 포함)"}\n'
+              '과장 금지(파산·즉각 청산 같은 극단 표현 X), 매매 지시보다 확인할 가격·조건 위주로. '
+              '시간외 가격이 종가와 2% 이상 다르면 그 이유(실적 발표 등)를 언급.')
     diag = {}
     try:
         raw = groq_client.call(prompt, max_tokens=900, temperature=0.3)
@@ -177,15 +207,20 @@ def morning_checkup():
         print(f'  [점검] AI 실패: {e}')
     per = diag.get('종목', {}) if isinstance(diag, dict) else {}
 
-    lines = ['', '━━━━━━━━━━', f'📊 <b>보유 종목 점검</b>',
-             f'총평가 ${total:,.0f}  |  총손익 {(total/cost-1)*100:+.1f}%  |  레버리지 비중 {lev/total*100:.0f}%']
-    for tk, h, s, val, pl in sorted(rows, key=lambda r: -r[3]):
-        icon = '🔴' if pl <= -20 else '🟠' if pl < 0 else '🟢'
-        lines.append(f"{icon} <b>{tk}</b> ${s['price']:.2f} ({s['chg']:+.1f}%) · 손익 {pl:+.1f}% · 비중 {val/total*100:.0f}%")
-        if per.get(tk):
-            lines.append(f'   ↳ {per[tk]}')
+    lines = ['', '━━━━━━━━━━', '📊 <b>보유 종목 점검</b>  <i>(메리츠 앱과 같은 기준)</i>',
+             f"평가 {val:,.0f}원  |  손익 <b>{val-cost:+,.0f}원 ({(val/cost-1)*100:+.1f}%)</b>",
+             f"  └ 주가 {ppl:+,.0f}원 · 환율 {fpl:+,.0f}원 (지금 {rate:,.0f}원)",
+             f"레버리지 비중 {lev/val*100:.0f}%"]
+    for r in sorted(rows, key=lambda r: -r['val']):
+        icon = '🔴' if r['pl'] <= -20 else '🟠' if r['pl'] < 0 else '🟢'
+        ext = f" → 시간외 ${r['px']:.2f} ({r['ext']:+.1f}%)" if abs(r['ext']) >= 1.5 else ''
+        lines.append(f"{icon} <b>{r['tk']}</b> ${r['s']['price']:.2f} ({r['s']['chg']:+.1f}%){ext} · "
+                     f"손익 {r['pl']:+.1f}% · 비중 {r['w']:.0f}%")
+        if per.get(r['tk']):
+            lines.append(f"   ↳ {per[r['tk']]}")
     if diag.get('총평'):
         lines.append(f"\n🧭 {diag['총평']}")
+    lines.append('<i>손익 = 원화 기준(환율 포함). 가격은 시간외 거래까지 반영, 약 15분 지연</i>')
     return '\n'.join(lines)
 
 

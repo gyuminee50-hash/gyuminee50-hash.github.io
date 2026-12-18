@@ -367,14 +367,11 @@ def _build_dashboard(wb):
 
     # 메리츠 4개 카드: M~N | O~P | Q~S | T~U
     # (매매손익은 $ × 현재환율, 환차손익·총수익은 포지션 수식이 직접 계산)
-    _card(ws, 'M4:N4', 'M5:N5', '매매손익(₩)',
-          "=SUM('메리츠_포지션'!J:J)*U2", FMT_PNLI,
+    _card(ws, 'M4:N4', 'M5:N5', '매입금액(₩)', "=SUM('메리츠_포지션'!T:T)", FMT_INT,
           lbl_bg='1E3A8A', val_color='1D4ED8')
-    _card(ws, 'O4:P4', 'O5:P5', '환차손익(₩)',
-          "=SUM('메리츠_포지션'!R:R)", FMT_PNLI,
-          lbl_bg='065F46', val_color='065F46')
-    _card(ws, 'Q4:S4', 'Q5:S5', '총수익(₩)',
-          "=SUM('메리츠_포지션'!S:S)", FMT_PNLI,
+    _card(ws, 'O4:P4', 'O5:P5', '평가금액(₩)', "=SUM('메리츠_포지션'!I:I)*U2", FMT_INT,
+          lbl_bg='1E3A8A', val_color='1D4ED8')
+    _card(ws, 'Q4:S4', 'Q5:S5', '평가손익(₩)', "=SUM('메리츠_포지션'!S:S)", FMT_PNLI,
           lbl_bg='1D4ED8', val_color='1D4ED8')
     _card(ws, 'T4:U4', 'T5:U5', '수익률(환포함)',
           "=IFERROR(SUM('메리츠_포지션'!S:S)/SUM('메리츠_포지션'!T:T)*100,0)", FMT_PCT,
@@ -521,11 +518,8 @@ def _init_holdings(wb):
 # 현재가 조회
 # ══════════════════════════════════════════════════════════════════
 def _usd_krw():
-    try:
-        h = yf.Ticker('USDKRW=X').history(period='2d')
-        return round(float(h['Close'].iloc[-1]), 0) if not h.empty else 1380.0
-    except Exception:
-        return 1380.0
+    import quotes
+    return quotes.usd_krw()
 
 def _kr_price(ticker):
     try:
@@ -535,20 +529,9 @@ def _kr_price(ticker):
         return 0
 
 def _us_prices(tickers):
-    if not tickers:
-        return {}
-    try:
-        data = yf.download(list(tickers), period='2d', progress=False, auto_adjust=True)
-        out  = {}
-        for t in tickers:
-            try:
-                col = data['Close'][t] if len(tickers) > 1 else data['Close']
-                out[t] = round(float(col.dropna().iloc[-1]), 4)
-            except Exception:
-                out[t] = 0.0
-        return out
-    except Exception:
-        return {t: 0.0 for t in tickers}
+    """최근 체결가 (프리·애프터마켓 포함 — 메리츠 앱 평가 기준과 같게)"""
+    import quotes
+    return quotes.latest_prices(tickers)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -730,9 +713,29 @@ def update_positions(wb, trade_sheet, pos_sheet, is_us, prices):
             print(f'    [캐시] {ticker}')
 
 
+_MERITZ_CARDS = [   # (칸, 라벨, 수식) — 메리츠 앱 '해외주식 잔고' 화면과 같은 항목·같은 계산
+    ('M', '매입금액(₩)',     "=SUM('메리츠_포지션'!T:T)"),
+    ('O', '평가금액(₩)',     "=SUM('메리츠_포지션'!I:I)*U2"),
+    ('Q', '평가손익(₩)',     "=SUM('메리츠_포지션'!S:S)"),
+    ('T', '수익률(환포함)',  "=IFERROR(SUM('메리츠_포지션'!S:S)/SUM('메리츠_포지션'!T:T)*100,0)"),
+]
+
+
+def _sync_dashboard_labels(ws):
+    """예전에 만든 대시보드도 최신 카드 구성으로 맞춤 (여러 번 실행해도 안전)."""
+    for col, label, formula in _MERITZ_CARDS:
+        ws[f'{col}4'].value, ws[f'{col}5'].value = label, formula
+    ws['O5'].number_format = FMT_INT
+    ws['M5'].number_format = FMT_INT
+    ws['M3'].value = '  메리츠  (해외주식 · 메리츠 앱과 같은 기준: 시간외 가격 포함, 환율 포함)'
+    ws['A3'].value = '  미래에셋  (국내 · 원화 · 참고용)'
+    ws['J4'].value = '미래에셋 수익률(%)'
+
+
 def update_dashboard_rate(wb, rate):
     """대시보드 환율(U2) + 업데이트 시각(P2) 동시 갱신"""
     ws = wb['대시보드']
+    _sync_dashboard_labels(ws)
     ws['U2'].value = rate
     ws['P2'].value = datetime.now().strftime('%m/%d %H:%M')
 
