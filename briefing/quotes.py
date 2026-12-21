@@ -9,6 +9,14 @@ usd_krw(): 최신 원/달러 환율.
 import yfinance as yf
 
 
+def _close(df, t):
+    """group_by='ticker' 결과에서 종목 종가. 한 종목만 받아도 최신 yfinance 는 (티커, 항목) 2단 열이라 둘 다 처리."""
+    try:
+        return df[t]['Close'].dropna()
+    except Exception:
+        return df['Close'].dropna()
+
+
 def latest_prices(tickers):
     """{ticker: 최근 체결가(시간외 포함)}. 실패한 종목은 일봉 종가로 대체."""
     tickers = list(dict.fromkeys(tickers))
@@ -20,7 +28,7 @@ def latest_prices(tickers):
                           auto_adjust=True, progress=False, threads=True)
         for t in tickers:
             try:
-                col = (raw[t] if len(tickers) > 1 else raw)['Close'].dropna()
+                col = _close(raw, t)
                 if len(col):
                     out[t] = round(float(col.iloc[-1]), 4)
             except Exception:
@@ -33,7 +41,7 @@ def latest_prices(tickers):
             d = yf.download(missing, period='5d', progress=False, auto_adjust=True, group_by='ticker')
             for t in missing:
                 try:
-                    out[t] = round(float((d[t] if len(missing) > 1 else d)['Close'].dropna().iloc[-1]), 4)
+                    out[t] = round(float(_close(d, t).iloc[-1]), 4)
                 except Exception:
                     out[t] = 0.0
         except Exception:
@@ -51,3 +59,25 @@ def usd_krw(default=1380.0):
         except Exception:
             pass
     return default
+
+
+def base_rate(trade_date, default=None):
+    """메리츠가 매입환율로 쓰는 '매매기준율' 추정치.
+    매매기준율 = 전 영업일 서울 외환시장(09:00~15:30 KST) 거래 평균 → 그날 하루 고정.
+    (12/21 IEMG 매수: 메리츠 역산 1,340.93 ↔ 12/18 서울 시간대 평균 1,341.31)
+    공휴일은 고려 안 함. 데이터가 없으면 default(없으면 현재 환율)."""
+    import datetime as dt
+    try:
+        d = trade_date if isinstance(trade_date, dt.date) else dt.date.fromisoformat(str(trade_date)[:10])
+        prev = d - dt.timedelta(days=1)
+        while prev.weekday() >= 5:
+            prev -= dt.timedelta(days=1)
+        h = yf.Ticker('USDKRW=X').history(start=prev, end=prev + dt.timedelta(days=1), interval='15m')['Close'].dropna()
+        if h.index.tz is not None:
+            h = h.tz_convert('UTC')
+        s = h.between_time('00:00', '06:30')
+        if len(s) >= 8:
+            return round(float(s.mean()), 2)
+    except Exception:
+        pass
+    return default if default is not None else usd_krw()

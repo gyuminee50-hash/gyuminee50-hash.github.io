@@ -244,7 +244,7 @@ def poll(ij):
     if not issues:
         return False
 
-    import principal
+    import principal, quotes
     recorded, done, cash = [], [], []
     with ij._lock:
         try:
@@ -274,7 +274,7 @@ def poll(ij):
                 _tg(f"⚠️ 종목을 확정하지 못해 기록하지 않았어요: {t['name']} "
                     f"{t['side']} {t['qty']:g}주 @ ${t['price']}\n엑셀에 직접 적거나 Claude에게 알려주세요.")
                 continue
-            if append_trade(ij, wb, t, ticker, rate):
+            if append_trade(ij, wb, t, ticker, quotes.base_rate(t['date'], rate)):   # 메리츠 매입환율 = 매매기준율
                 recorded.append((t, ticker))
             done.append((it['number'], f"기록: {ticker} {t['side']} {t['qty']:g}주 @ {t['price']}"))
 
