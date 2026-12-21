@@ -160,7 +160,30 @@ _PROMPT = """아래는 한국 카드/간편결제 앱의 휴대폰 알림이다.
 {text}"""
 
 
+def _kakao_charge(text):
+    """KB스타뱅킹 '출금 … 카카오페이 FBS출금 10,000' = 카카오페이 자동충전 → 그만큼 쓴 걸로 기록.
+    카카오페이는 결제 알림이 따로 안 와서 충전액을 지출로 본다 (충전 단위 1만원이라 시차만 조금 있음).
+    카카오페이가 아닌 은행 출금(이체 등)은 지출 아님 → 무시."""
+    if '출금' not in text or re.search(r'승인|결제', text):
+        return None
+    if '카카오' not in text:
+        return {'skip': True}
+    m = re.search(r'출금\s*([\d,]+)\s*원', text) or re.search(r'FBS출금\s*([\d,]+)', text)
+    if not m:
+        return None
+    amt = int(m.group(1).replace(',', ''))
+    t = re.search(r'(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})', text)
+    j = {'종류': '승인', '금액': amt, '가게': '카카오페이 충전', '결제수단': '카카오페이',
+         '분류': '기타', '충전': True}
+    if t:
+        j.update(월=int(t[1]), 일=int(t[2]), 시=int(t[3]), 분=int(t[4]))
+    return j
+
+
 def parse_payment(text):
+    kc = _kakao_charge(text)
+    if kc:
+        return kc
     raw = groq_client.call(_PROMPT.format(cats='|'.join(CATEGORIES), text=text[:800]),
                            max_tokens=200, temperature=0)
     m = re.search(r'\{.*\}', raw, re.S)
@@ -174,6 +197,10 @@ def parse_payment(text):
         return None                                   # 원문에 없는 금액(AI 착오)이면 기록 안 함
     if j.get('분류') not in CATEGORIES:
         j['분류'] = '기타'
+    if '하나' in text or '누적이용금액' in text:     # 하나Pay 알림 본문엔 카드사 이름이 없음
+        j['결제수단'] = '하나카드'
+    elif '국민' in text or 'KB' in text.upper():
+        j['결제수단'] = 'KB국민카드'
     j['금액'] = -amt if j['종류'] == '취소' else amt
     return j
 
@@ -191,14 +218,14 @@ def _when(j, created_at):
     return now.replace(tzinfo=None)
 
 
-def _is_dup(ws, when, amount):
+def _is_dup(ws, when, amount, window=600):
     for row in ws.iter_rows(min_row=max(2, ws.max_row - 40), values_only=True):
         if not row[0] or row[3] != amount:
             continue
         try:
             t = datetime.datetime.combine(row[0].date() if hasattr(row[0], 'date') else row[0],
                                           datetime.time.fromisoformat(str(row[1])))
-            if abs((t - when).total_seconds()) <= 600:
+            if abs((t - when).total_seconds()) <= window:
                 return True
         except Exception:
             continue
@@ -224,7 +251,7 @@ def _append(ws, when, j, text):
     while r > 2 and ws.cell(r - 1, 1).value is None:
         r -= 1
     vals = [when.date(), when.strftime('%H:%M'), j.get('가게', ''), j['금액'], j['분류'],
-            j.get('결제수단', ''), '취소' if j['금액'] < 0 else '', text.replace('\n', ' ')[:300]]
+            j.get('결제수단', ''), '취소' if j['금액'] < 0 else ('자동충전(=사용 추정)' if j.get('충전') else ''), text.replace('\n', ' ')[:300]]
     for c, v in enumerate(vals, 1):
         ws.cell(r, c, v)
     ws.cell(r, 1).number_format = 'yyyy-mm-dd'
@@ -278,7 +305,7 @@ def poll(lock=None):
             done.append((it['number'], '결제 아님 — 무시'))
             continue
         when = _when(j, it['created_at'])
-        if _is_dup(ws, when, j['금액']):
+        if _is_dup(ws, when, j['금액'], 59 if j.get('충전') else 600):
             done.append((it['number'], '중복 알림 — 무시'))
             continue
         _append(ws, when, j, text)
