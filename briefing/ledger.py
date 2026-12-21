@@ -142,12 +142,87 @@ def setup(wb):
         d.sheet_view.showGridLines = False
         changed = True
 
+    if DASH_SHEET in wb.sheetnames and wb[DASH_SHEET]['B28'].value != ACC_TITLE:
+        _account_block(wb[DASH_SHEET], Font, PatternFill, Alignment, box, navy, yellow)
+        changed = True
+
     if changed:
         # 대시보드 → 카드내역 순서로 맨 앞에
         order = [DASH_SHEET, CARD_SHEET]
         wb._sheets.sort(key=lambda s: order.index(s.title) if s.title in order else 99)
         wb.active = 0
     return changed
+
+
+# ── 계좌 / 카드 미결제 ──────────────────────────────────────────────
+# 신용카드는 결제일에 계좌에서 한 번에 빠지므로:
+#   현재 계좌잔액      = KB스타뱅킹 알림의 '잔액' (자동 갱신, 직접 고쳐도 됨)
+#   카드 미결제액      = 신용카드로 쓴 돈 누계 − 카드대금 출금 누계
+#   카드 쓰고 남은 최종잔액 = 계좌잔액 − 카드 미결제액
+ACC_TITLE   = '🏦 계좌 / 카드'
+ACC_BAL     = 'C29'    # 현재 계좌잔액
+ACC_BAL_AT  = 'C30'    # 잔액 기준 시각
+ACC_PAID    = 'C33'    # 카드대금 출금 누계
+ACCOUNT_PAY = ('카카오페이',)   # 계좌에서 바로 빠지는 결제수단 (나머지는 신용카드로 봄)
+
+
+def _account_block(d, Font, PatternFill, Alignment, box, navy, yellow):
+    K = f"'{CARD_SHEET}'"
+    d['B28'] = ACC_TITLE
+    d['B28'].font = Font(size=13, bold=True, color=navy)
+    rows = [
+        (29, '현재 계좌잔액',        220000, '#,##0"원"'),
+        (30, '잔액 기준',            None, 'm"/"d h:mm'),
+        (31, '카드 미결제액',
+             f'=SUMIFS({K}!$D:$D,{K}!$F:$F,"<>카카오페이",{K}!$A:$A,"<>")-{ACC_PAID}', '#,##0"원"'),
+        (32, '카드 쓰고 남은 최종잔액', f'={ACC_BAL}-C31', '#,##0"원";[Red]-#,##0"원"'),
+        (33, '카드대금 출금 누계',    0, '#,##0"원"'),
+    ]
+    for r, label, val, fmt in rows:
+        d[f'B{r}'], d[f'C{r}'] = label, val
+        d[f'B{r}'].font = Font(bold=True, color='404040')
+        d[f'C{r}'].number_format = fmt
+        d[f'C{r}'].alignment = Alignment(horizontal='right')
+        d[f'B{r}'].border = d[f'C{r}'].border = box
+    for c in (ACC_BAL, ACC_PAID):
+        d[c].fill = PatternFill('solid', fgColor=yellow)
+    d['C32'].font = Font(size=14, bold=True, color=navy)
+    d['E29'] = '← KB 알림 잔액으로 자동 갱신'
+    d['E31'] = '← 신용카드로 쓰고 아직 안 빠진 돈'
+    d['E33'] = '← 카드대금이 계좌에서 빠지면 자동 누적'
+    for c in ('E29', 'E31', 'E33'):
+        d[c].font = Font(italic=True, color='808080', size=9)
+
+
+def _bank_event(text):
+    """KB스타뱅킹 입출금 알림 → {'구분','금액','잔액','when'(월,일,시,분)} / 아니면 None."""
+    b = re.search(r'잔액\s*([\d,]+)', text)
+    kind = re.search(r'(입금|출금)\s*([\d,]+)\s*원', text)
+    if not b or not kind:
+        return None
+    t = re.search(r'(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})', text)
+    return {'구분': kind[1], '금액': int(kind[2].replace(',', '')),
+            '잔액': int(b[1].replace(',', '')), 'when': tuple(int(x) for x in t.groups()) if t else None}
+
+
+def _apply_bank(d, ev, created_at):
+    """잔액은 더 최근 알림일 때만 갱신. 카드대금 출금이면 누계에 더하고 True."""
+    now = datetime.datetime.fromisoformat(created_at.replace('Z', '+00:00')).astimezone(KST).replace(tzinfo=None)
+    when = now
+    if ev['when']:
+        mo, dd, hh, mi = ev['when']
+        try:
+            when = datetime.datetime(now.year - (1 if mo > now.month else 0), mo, dd, hh, mi)
+        except ValueError:
+            pass
+    prev = d[ACC_BAL_AT].value
+    if not isinstance(prev, datetime.datetime) or when >= prev:
+        d[ACC_BAL].value, d[ACC_BAL_AT].value = ev['잔액'], when
+    return when
+
+
+def _is_card_bill(text):
+    return '출금' in text and '카드' in text and '카카오' not in text
 
 
 # ── 알림 해석 ───────────────────────────────────────────────────────
@@ -291,6 +366,17 @@ def poll(lock=None):
     done, n = [], 0
     for it in issues:
         text = (it.get('body') or '').strip()
+        ev = _bank_event(text)
+        if ev:
+            _apply_bank(wb[DASH_SHEET], ev, it['created_at'])
+            if ev['구분'] == '출금' and _is_card_bill(text):
+                d = wb[DASH_SHEET]
+                d[ACC_PAID].value = (d[ACC_PAID].value or 0) + ev['금액']
+                done.append((it['number'], f"카드대금 출금 {ev['금액']:,}원 — 미결제에서 차감"))
+                continue
+            if '카카오' not in text:
+                done.append((it['number'], f"계좌 잔액 갱신 {ev['잔액']:,}원"))
+                continue
         try:
             j = parse_payment(text)
         except Exception as e:
