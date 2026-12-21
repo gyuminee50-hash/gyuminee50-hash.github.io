@@ -238,8 +238,7 @@ KOREAN_FEEDS = [
 ]
 
 US_FEEDS = [
-    ('Reuters',       'https://feeds.reuters.com/reuters/businessNews'),
-    ('AP',            'https://feeds.apnews.com/apf-business'),
+    # Reuters·AP 공식 RSS 는 도메인 폐쇄(2026-12 확인) → 제거. 나머지 5곳으로 충분.
     ('WSJ',           'https://feeds.a.dj.com/rss/WSJcomUSBusiness.xml'),
     ('CNBC',          'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114'),
     ('MarketWatch',   'https://feeds.content.dowjones.io/public/rss/mw_topstories'),
