@@ -146,6 +146,10 @@ def setup(wb):
         _budget_block(wb[DASH_SHEET], Font, PatternFill, Alignment, box, navy, yellow, hdr_font)
         changed = True
 
+    if DASH_SHEET in wb.sheetnames and wb[DASH_SHEET]['H3'].value != MONTHS_LABEL:
+        _month_table(wb[DASH_SHEET], Font, PatternFill)
+        changed = True
+
     if _bank_sheet(wb, Font, PatternFill, Alignment, navy, hdr_font):
         changed = True
 
@@ -211,6 +215,34 @@ def _budget_block(d, Font, PatternFill, Alignment, box, navy, yellow, hdr_font):
         d[f'I{rr}'] = f'=SUMIFS({rng("D")},{rng("A")},">="&H{rr},{rng("A")},"<"&EDATE(H{rr},1))'
         inm = f'({hs}>=H{rr})*({hs}<EDATE(H{rr},1))'
         d[f'J{rr}'] = f'=IF(SUMPRODUCT({inm})>0,SUMPRODUCT({inm}*{hb}),$J$25)-I{rr}'
+
+
+# ── 월별 표: 지난 2달 ~ 앞으로 3달, 오래된 달 → 미래 순 (기록 시작 2026-12 이전은 안 보임) ──
+MONTHS_LABEL = '월별 (지난달 → 앞으로)'
+LEDGER_START = '2026,12,1'
+
+
+def _month_table(d, Font, PatternFill):
+    from openpyxl.formatting.rule import FormulaRule
+    K = f"'{CARD_SHEET}'"
+    rng = lambda col: f"{K}!${col}:${col}"
+    hs, hb = '$H$27:$H$29', '$J$27:$J$29'
+    d['H3'] = MONTHS_LABEL
+    d['H3'].font = Font(bold=True, color='1F3864')
+    d['H4'], d['I4'], d['J4'] = '월', '쓴 돈', '남은 돈'
+    first = f'MAX(DATE({LEDGER_START}),DATE(YEAR(TODAY()),MONTH(TODAY())-2,1))'
+    for k in range(6):
+        rr = 5 + k
+        d[f'H{rr}'] = f'=EDATE({first},{k})'
+        d[f'H{rr}'].number_format = 'yy"년 "m"월"'
+        d[f'I{rr}'] = f'=SUMIFS({rng("D")},{rng("A")},">="&H{rr},{rng("A")},"<"&EDATE(H{rr},1))'
+        d[f'I{rr}'].number_format = '#,##0'
+        inm = f'({hs}>=H{rr})*({hs}<EDATE(H{rr},1))'
+        d[f'J{rr}'] = f'=IF(SUMPRODUCT({inm})>0,SUMPRODUCT({inm}*{hb}),$J$25)-I{rr}'
+        d[f'J{rr}'].number_format = '#,##0;[Red]-#,##0'
+    d.conditional_formatting.add('H5:J10', FormulaRule(
+        formula=['AND(TODAY()>=$H5,TODAY()<EDATE($H5,1))'],
+        fill=PatternFill('solid', fgColor='FFF2CC'), font=Font(bold=True)))
 
 
 # ── 계좌 / 카드 미결제 ──────────────────────────────────────────────
