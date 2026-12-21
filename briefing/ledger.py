@@ -150,16 +150,12 @@ def setup(wb):
         _month_table(wb[DASH_SHEET], Font, PatternFill)
         changed = True
 
-    if _bank_sheet(wb, Font, PatternFill, Alignment, navy, hdr_font):
-        changed = True
-
-    if DASH_SHEET in wb.sheetnames and wb[DASH_SHEET]['E28'].value != ACC_VER:
-        _account_block(wb[DASH_SHEET], Font, PatternFill, Alignment, box, navy, yellow)
+    if _drop_account(wb, PatternFill):        # 계좌 관리는 안 하기로 함 (2026-12-21) — 남아 있으면 정리
         changed = True
 
     if changed:
-        # 대시보드 → 카드내역 → 계좌내역 순서로 맨 앞에
-        order = [DASH_SHEET, CARD_SHEET, BANK_SHEET]
+        # 대시보드 → 카드내역 순서로 맨 앞에
+        order = [DASH_SHEET, CARD_SHEET]
         wb._sheets.sort(key=lambda s: order.index(s.title) if s.title in order else 99)
         wb.active = 0
     return changed
@@ -245,120 +241,28 @@ def _month_table(d, Font, PatternFill):
         fill=PatternFill('solid', fgColor='FFF2CC'), font=Font(bold=True)))
 
 
-# ── 계좌 / 카드 미결제 ──────────────────────────────────────────────
-# 신용카드는 결제일에 계좌에서 한 번에 빠지므로:
-#   계좌내역 시트 = KB스타뱅킹 입출금 알림이 한 줄씩 쌓임 (일시, 구분, 금액, 내용, 잔액, 분류)
-#   현재 계좌잔액 = 계좌내역의 가장 최근 잔액 (수식)
-#   카드 미결제액 = 신용카드로 쓴 돈 누계 − 계좌내역의 '카드대금' 출금 누계 (수식)
-#   카드 쓰고 남은 최종잔액 = 계좌잔액 − 카드 미결제액
-ACC_TITLE   = '🏦 계좌 / 카드'
-ACC_VER     = '계좌내역 기준'          # B28 옆(E28) 표시 — 옛 버전(숫자 입력) 이면 수식으로 갈아끼움
-BANK_SHEET  = '계좌내역'
-BANK_HEADERS = ['일시', '구분', '금액', '내용', '잔액', '분류', '메모', '알림 원문']
-BANK_CATS   = ['카카오페이 충전', '카드대금', '입금', '이체·기타']
+# ── 계좌 관리 (폐지) ────────────────────────────────────────────────
+# 용돈은 '이번 기간 용돈 − 카드내역(실사용액)' 만으로 관리. 계좌내역 시트·계좌 칸은 지움.
+OLD_BANK_SHEET, OLD_ACC_TITLE = '계좌내역', '🏦 계좌 / 카드'
 
 
-def _bank_sheet(wb, Font, PatternFill, Alignment, navy, hdr_font):
-    from openpyxl.worksheet.datavalidation import DataValidation
-    if BANK_SHEET in wb.sheetnames:
-        return False
-    ws = wb.create_sheet(BANK_SHEET, 2)
-    ws.append(BANK_HEADERS)
-    for c, w in zip('ABCDEFGH', (17, 7, 12, 26, 13, 15, 18, 60)):
-        ws.column_dimensions[c].width = w
-    for cell in ws[1]:
-        cell.font, cell.fill = hdr_font, PatternFill('solid', fgColor=navy)
-        cell.alignment = Alignment(horizontal='center')
-    ws.freeze_panes = 'A2'
-    dv = DataValidation(type='list', formula1='"' + ','.join(BANK_CATS) + '"', allow_blank=True)
-    ws.add_data_validation(dv)
-    dv.add('F2:F5000')
-    dv2 = DataValidation(type='list', formula1='"입금,출금"', allow_blank=True)
-    ws.add_data_validation(dv2)
-    dv2.add('B2:B5000')
-    return True
-
-
-def _account_block(d, Font, PatternFill, Alignment, box, navy, yellow):
-    K, B = f"'{CARD_SHEET}'", f"'{BANK_SHEET}'"
-    A, F = f'{B}!$A$2:$A$5000', f'{B}!$E$2:$E$5000'
-    period = f'{B}!$A:$A,">="&$C$6,{B}!$A:$A,"<"&($E$6+1)'
-    for r in range(28, 37):
-        for c in 'BCDEF':
-            d[f'{c}{r}'].value = None
-            d[f'{c}{r}'].fill = PatternFill(fill_type=None)
-    d['B28'] = ACC_TITLE
-    d['B28'].font = Font(size=13, bold=True, color=navy)
-    d['E28'] = ACC_VER
-    rows = [
-        (29, '현재 계좌잔액',   f'=IFERROR(LOOKUP(2,1/({A}=MAX({A})),{F}),0)', '#,##0"원"'),
-        (30, '잔액 기준',       f'=IF(MAX({A})=0,"",MAX({A}))', 'm"/"d h:mm'),
-        (31, '카드 미결제액',
-             f'=SUMIFS({K}!$D:$D,{K}!$F:$F,"<>카카오페이",{K}!$A:$A,"<>")-C33', '#,##0"원"'),
-        (32, '카드 쓰고 남은 최종잔액', '=C29-C31', '#,##0"원";[Red]-#,##0"원"'),
-        (33, '카드대금 출금 누계', f'=SUMIFS({B}!$C:$C,{B}!$F:$F,"카드대금",{B}!$B:$B,"출금")', '#,##0"원"'),
-        (34, '이번 기간 입금',  f'=SUMIFS({B}!$C:$C,{B}!$B:$B,"입금",{period})', '#,##0"원"'),
-        (35, '이번 기간 출금',  f'=SUMIFS({B}!$C:$C,{B}!$B:$B,"출금",{period})', '#,##0"원"'),
-    ]
-    for r, label, val, fmt in rows:
-        d[f'B{r}'], d[f'C{r}'] = label, val
-        d[f'B{r}'].font = Font(bold=True, color='404040')
-        d[f'C{r}'].number_format = fmt
-        d[f'C{r}'].alignment = Alignment(horizontal='right')
-        d[f'B{r}'].border = d[f'C{r}'].border = box
-    d['C32'].font = Font(size=14, bold=True, color=navy)
-    notes = {'E28': '모든 값은 계좌내역 시트에서 계산',
-             'E29': '← KB 알림의 마지막 잔액', 'E31': '← 신용카드로 쓰고 아직 안 빠진 돈',
-             'E33': "← 계좌내역 분류 '카드대금' 합계", 'E34': '← 월급·용돈 등 들어온 돈'}
-    for c, t in notes.items():
-        d[c] = t
-        d[c].font = Font(italic=True, color='808080', size=9)
-
-
-def _bank_event(text):
-    """KB스타뱅킹 입출금 알림 → dict / 아니면 None."""
-    b = re.search(r'잔액\s*([\d,]+)', text)
-    kind = re.search(r'(입금|출금)\s*([\d,]+)\s*원', text)
-    if not b or not kind:
-        return None
-    t = re.search(r'(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})', text)
-    desc = re.search(r'\*+\d+\s+(.+?)\s+[\d,]+\s*잔액', text)
-    desc = desc[1].strip() if desc else ''
-    if kind[1] == '입금':
-        cat = '입금'
-    elif '카카오' in text:
-        cat = '카카오페이 충전'
-    elif '카드' in desc or ('카드' in text and '카카오' not in text):
-        cat = '카드대금'
-    else:
-        cat = '이체·기타'
-    return {'구분': kind[1], '금액': int(kind[2].replace(',', '')), '잔액': int(b[1].replace(',', '')),
-            '내용': desc, '분류': cat, 'when': tuple(int(x) for x in t.groups()) if t else None}
-
-
-def _log_bank(wb, ev, text, created_at):
-    """계좌내역에 한 줄 추가 (같은 시각·금액·잔액이면 중복으로 보고 건너뜀). 추가했으면 True."""
-    now = datetime.datetime.fromisoformat(created_at.replace('Z', '+00:00')).astimezone(KST).replace(tzinfo=None)
-    when = now.replace(second=0, microsecond=0)
-    if ev['when']:
-        mo, dd, hh, mi = ev['when']
-        try:
-            when = datetime.datetime(now.year - (1 if mo > now.month else 0), mo, dd, hh, mi)
-        except ValueError:
-            pass
-    ws = wb[BANK_SHEET]
-    for row in ws.iter_rows(min_row=2, values_only=True):
-        if row[0] == when and row[2] == ev['금액'] and row[4] == ev['잔액']:
-            return False
-    r = ws.max_row + 1
-    while r > 2 and ws.cell(r - 1, 1).value is None:
-        r -= 1
-    for c, v in enumerate([when, ev['구분'], ev['금액'], ev['내용'], ev['잔액'], ev['분류'], '',
-                           text.replace('\n', ' ')[:300]], 1):
-        ws.cell(r, c, v)
-    ws.cell(r, 1).number_format = 'yyyy-mm-dd hh:mm'
-    ws.cell(r, 3).number_format = ws.cell(r, 5).number_format = '#,##0'
-    return True
+def _drop_account(wb, PatternFill):
+    changed = False
+    if OLD_BANK_SHEET in wb.sheetnames:
+        del wb[OLD_BANK_SHEET]
+        changed = True
+    if DASH_SHEET in wb.sheetnames and wb[DASH_SHEET]['B28'].value == OLD_ACC_TITLE:
+        d = wb[DASH_SHEET]
+        from openpyxl.styles import Border, Font
+        for r in range(28, 37):
+            for c in 'BCDEF':
+                cell = d[f'{c}{r}']
+                cell.value = None
+                cell.fill = PatternFill(fill_type=None)
+                cell.border = Border()
+                cell.font = Font()
+        changed = True
+    return changed
 
 
 # ── 알림 해석 ───────────────────────────────────────────────────────
@@ -502,13 +406,6 @@ def poll(lock=None):
     done, n = [], 0
     for it in issues:
         text = (it.get('body') or '').strip()
-        ev = _bank_event(text)
-        if ev:
-            added = _log_bank(wb, ev, text, it['created_at'])
-            if ev['분류'] != '카카오페이 충전':       # 충전만 지출(카드내역)에도 기록
-                done.append((it['number'], f"계좌내역 {'기록' if added else '중복'}: "
-                                           f"{ev['구분']} {ev['금액']:,}원 ({ev['분류']}) 잔액 {ev['잔액']:,}원"))
-                continue
         try:
             j = parse_payment(text)
         except Exception as e:
