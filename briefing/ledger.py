@@ -142,6 +142,10 @@ def setup(wb):
         d.sheet_view.showGridLines = False
         changed = True
 
+    if DASH_SHEET in wb.sheetnames and wb[DASH_SHEET]['H25'].value != BUDGET_BASE_LABEL:
+        _budget_block(wb[DASH_SHEET], Font, PatternFill, Alignment, box, navy, yellow, hdr_font)
+        changed = True
+
     if DASH_SHEET in wb.sheetnames and wb[DASH_SHEET]['B28'].value != ACC_TITLE:
         _account_block(wb[DASH_SHEET], Font, PatternFill, Alignment, box, navy, yellow)
         changed = True
@@ -152,6 +156,58 @@ def setup(wb):
         wb._sheets.sort(key=lambda s: order.index(s.title) if s.title in order else 99)
         wb.active = 0
     return changed
+
+
+# ── 예산 기간 (기본: 매달 1일~말일 70만원 / 예외 기간은 표에 적으면 그 기간·예산 적용) ──
+BUDGET_BASE_LABEL = '기본 한 달 용돈'
+
+
+def _budget_block(d, Font, PatternFill, Alignment, box, navy, yellow, hdr_font):
+    import datetime as _dt
+    K = f"'{CARD_SHEET}'"
+    rng = lambda col: f"{K}!${col}:${col}"
+    hs, he, hb = '$H$27:$H$29', '$I$27:$I$29', '$J$27:$J$29'
+    on = f'(TODAY()>={hs})*(TODAY()<={he})'
+    d['H25'], d['J25'] = BUDGET_BASE_LABEL, 700000
+    d['J25'].number_format = '#,##0"원"'
+    d['J25'].fill = PatternFill('solid', fgColor=yellow)
+    d['H25'].font = Font(bold=True, color='404040')
+    d['H26'], d['I26'], d['J26'], d['K26'] = '예외 시작', '예외 끝', '예산', ''
+    for c in ('H26', 'I26', 'J26'):
+        d[c].font, d[c].fill = hdr_font, PatternFill('solid', fgColor=navy)
+        d[c].alignment = Alignment(horizontal='center')
+    d['H27'], d['I27'], d['J27'] = _dt.date(2026, 12, 21), _dt.date(2026, 12, 31), 240000
+    for r in (27, 28, 29):
+        for c in 'HIJ':
+            d[f'{c}{r}'].fill = PatternFill('solid', fgColor=yellow)
+            d[f'{c}{r}'].border = box
+        d[f'H{r}'].number_format = d[f'I{r}'].number_format = 'yy"/"m"/"d'
+        d[f'J{r}'].number_format = '#,##0'
+    d['H30'] = '지금 예외 적용'
+    d['I30'] = f'=SUMPRODUCT({on})'
+    d['J30'] = '=IF(I30>0,"예외 기간","기본(1일~말일)")'
+    d['H31'] = '예외가 없으면 매달 1일~말일 기본 용돈. 노란 칸 직접 고쳐도 돼요'
+    d['H31'].font = d['H30'].font = Font(italic=True, color='808080', size=9)
+
+    # 이번 기간 = 예외 기간 안이면 그 기간, 아니면 이번 달 1일~말일
+    d['B4'] = '이번 기간 용돈'
+    d['C4'] = f'=IF($I$30>0,SUMPRODUCT({on}*{hb}),$J$25)'
+    d['C4'].fill = PatternFill(fill_type=None)
+    d['B5'], d['C5'] = '기간 기준', '=J30'
+    d['C5'].number_format = 'General'
+    d['C6'] = f'=IF($I$30>0,SUMPRODUCT({on}*{hs}),DATE(YEAR(TODAY()),MONTH(TODAY()),1))'
+    d['E6'] = f'=IF($I$30>0,SUMPRODUCT({on}*{he}),EOMONTH(TODAY(),0))'
+    d['F4'] = '← 예산은 오른쪽 아래 표에서 바꿔요'
+
+    # 월별 지출: 달력 월 기준, 그 달에 예외 기간이 있으면 그 예산
+    d['H4'] = '월'
+    for k in range(6):
+        rr = 5 + k
+        d[f'H{rr}'] = f'=DATE(YEAR(TODAY()),MONTH(TODAY())-{k},1)'
+        d[f'H{rr}'].number_format = 'yy"/"m'
+        d[f'I{rr}'] = f'=SUMIFS({rng("D")},{rng("A")},">="&H{rr},{rng("A")},"<"&EDATE(H{rr},1))'
+        inm = f'({hs}>=H{rr})*({hs}<EDATE(H{rr},1))'
+        d[f'J{rr}'] = f'=IF(SUMPRODUCT({inm})>0,SUMPRODUCT({inm}*{hb}),$J$25)-I{rr}'
 
 
 # ── 계좌 / 카드 미결제 ──────────────────────────────────────────────
