@@ -126,7 +126,7 @@ def _portfolio():
     try:
         import holdings, quotes
         H = holdings.get_holdings()
-        px, rate = quotes.latest_prices(list(H)), quotes.usd_krw()
+        px, rate = quotes.latest_prices(list(H)), quotes.meritz_rate()
         parts, cost, val, lev = [], 0, 0, 0
         for tk, h in H.items():
             c = h['avg'] * (h['fx'] or rate) * h['qty']; v = (px.get(tk) or 0) * rate * h['qty']

@@ -519,7 +519,7 @@ def _init_holdings(wb):
 # ══════════════════════════════════════════════════════════════════
 def _usd_krw():
     import quotes
-    return quotes.usd_krw()
+    return quotes.meritz_rate()          # 메리츠 앱과 같은 매매기준율
 
 def _kr_price(ticker):
     try:

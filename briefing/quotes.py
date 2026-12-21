@@ -81,3 +81,19 @@ def base_rate(trade_date, default=None):
     except Exception:
         pass
     return default if default is not None else usd_krw()
+
+
+_MERITZ_RATE = {}
+
+
+def meritz_rate():
+    """메리츠 앱이 평가금액·매입환율에 쓰는 오늘의 매매기준율 (하루 고정, 날짜별 캐시).
+    12/21 검증: 앱 평가금액 ÷ 앱 현재가 합계 = 1,340.95 ↔ 추정 1,341.31."""
+    import datetime as dt
+    today = (dt.datetime.utcnow() + dt.timedelta(hours=9)).date()
+    if today not in _MERITZ_RATE:
+        r = base_rate(today, default=0)
+        if not r:
+            return usd_krw()
+        _MERITZ_RATE[today] = r
+    return _MERITZ_RATE[today]

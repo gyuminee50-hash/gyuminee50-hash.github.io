@@ -110,7 +110,7 @@ def intraday_check(force=False):
     import quotes
     H = get_holdings()
     snap = _snapshot(list(H))
-    rate = quotes.usd_krw()
+    rate = quotes.meritz_rate()
     st = _load_state()
     today = et.date().isoformat()
     if st.get('date') != today:
@@ -167,7 +167,7 @@ def morning_checkup():
     import quotes
     H = get_holdings()
     tks = list(H)
-    snap, last, rate = _snapshot(tks), quotes.latest_prices(tks), quotes.usd_krw()
+    snap, last, rate = _snapshot(tks), quotes.latest_prices(tks), quotes.meritz_rate()
     rows = []
     for tk, h in H.items():
         s = snap.get(tk)
