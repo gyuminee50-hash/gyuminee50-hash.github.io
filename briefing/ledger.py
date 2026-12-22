@@ -295,7 +295,13 @@ def _kakao_charge(text):
     return j
 
 
+_NOTICE = re.compile(r'선결제|결제\s*일자|결제일|청구\s*안내|명세서|이벤트|혜택|광고')
+
+
 def parse_payment(text):
+    # '모든 알림'으로 받으므로 금액 없는 알림·안내/광고는 AI 호출 없이 바로 무시
+    if not re.search(r'[\d,]+\s*원|FBS출금', text) or (_NOTICE.search(text) and '누적이용금액' not in text):
+        return {'skip': True}
     kc = _kakao_charge(text)
     if kc:
         return kc
