@@ -398,15 +398,24 @@ def _append(ws, when, j, text):
     ws.cell(r, 4).number_format = '#,##0;[Red]-#,##0'
 
 
-# ── 도넛 차트 (이번 기간 / 지난달 분류별) ─────────────────────────────
+# ── 도넛 차트 (이번 기간 / 지난달 / 누계, 분류별 · 큰 순서 자동 정렬) ──────────
 # openpyxl은 저장할 때 기존 차트를 못 살리므로, 저장할 때마다 다시 그려 넣는다.
-CHART_COL = 'M'      # 차트용 숨은 계산표 위치 (M:O)
+# 숨은 계산표(흰 글씨): M=분류, N/O/P=금액(이번/지난달/누계), X/Y/Z=정렬용 값, Q~V=큰 순서로 정렬된 표
+# 누계 시작일은 대시보드 J35 (노란 칸, 기본 2027-01-01)
+CUM_START_CELL = 'J35'
+
 
 def _charts(wb):
     try:
-        from openpyxl.chart import DoughnutChart, Reference
+        import datetime as _dt
+        from openpyxl.chart import DoughnutChart
+        from openpyxl.chart.series import Series, SeriesLabel
+        from openpyxl.chart.data_source import NumDataSource, NumRef, AxDataSource, StrRef
         from openpyxl.chart.label import DataLabelList
-        from openpyxl.styles import Font
+        from openpyxl.chart.title import Title
+        from openpyxl.chart.text import Text
+        from openpyxl.workbook.defined_name import DefinedName
+        from openpyxl.styles import Font, PatternFill
         if DASH_SHEET not in wb.sheetnames:
             return
         d = wb[DASH_SHEET]
@@ -421,26 +430,56 @@ def _charts(wb):
             rows.append(r)
         if not rows:
             return
-        K = f"'{CARD_SHEET}'"
-        d['M16'], d['N16'], d['O16'] = '분류', '이번 기간', '지난달'
-        for c in ('M16', 'N16', 'O16'):
-            d[c].font = Font(color='FFFFFF', size=8)
+        S, K = f"'{DASH_SHEET}'", f"'{CARD_SHEET}'"
+        if d['H35'].value != '누계 시작일':
+            d['H35'] = '누계 시작일'
+            d['H35'].font = Font(bold=True)
+            d[CUM_START_CELL] = _dt.date(2027, 1, 1)
+            d[CUM_START_CELL].number_format = 'yyyy-mm-dd'
+            d[CUM_START_CELL].fill = PatternFill('solid', fgColor='FFF2CC')
+        white = Font(color='FFFFFF', size=8)
+        n = len(rows)
+        first, last = 17, 16 + n
+        prev = f'{K}!$A:$A,">="&(EOMONTH($C$6,-2)+1),{K}!$A:$A,"<="&EOMONTH($C$6,-1)'
+        cum = f'{K}!$A:$A,">="&${CUM_START_CELL[0]}${CUM_START_CELL[1:]},{K}!$A:$A,"<="&$E$6'
+        for c in range(13, 27):                                     # M:Z 비우기
+            for r in range(14, 40):
+                d.cell(r, c).value = None
         for i, r in enumerate(rows):
-            rr = 17 + i
+            rr = first + i
             d[f'M{rr}'] = f'=B{r}'
-            d[f'N{rr}'] = f'=IF(C{r}>0,C{r},NA())'      # 0원은 차트에서 빼기
-            d[f'O{rr}'] = (f'=IFERROR(1/(1/SUMIFS({K}!$D:$D,{K}!$E:$E,B{r},{K}!$A:$A,">="&(EOMONTH($C$6,-2)+1),'
-                           f'{K}!$A:$A,"<="&EOMONTH($C$6,-1))),NA())')
-            for c in 'MNO':
-                d[f'{c}{rr}'].font = Font(color='FFFFFF', size=8)
-        last = 16 + len(rows)
+            d[f'N{rr}'] = f'=C{r}'
+            d[f'O{rr}'] = f'=SUMIFS({K}!$D:$D,{K}!$E:$E,B{r},{prev})'
+            d[f'P{rr}'] = f'=SUMIFS({K}!$D:$D,{K}!$E:$E,B{r},{cum})'
+            for src, adj in zip('NOP', 'XYZ'):                    # 같은 금액 순서 꼬임 방지용 미세값
+                d[f'{adj}{rr}'] = f'=IF({src}{rr}>0,{src}{rr}+ROW()/1000000,"")'
+            for k, (adj, cc, vc) in enumerate((('X', 'Q', 'R'), ('Y', 'S', 'T'), ('Z', 'U', 'V'))):
+                d[f'{vc}{rr}'] = f'=IFERROR(LARGE(${adj}${first}:${adj}${last},{i + 1}),"")'
+                d[f'{cc}{rr}'] = f'=IF({vc}{rr}="","",INDEX($M${first}:$M${last},MATCH({vc}{rr},${adj}${first}:${adj}${last},0)))'
+        # 차트 제목 (합계 포함, 자동)
+        d['M14'] = '="이번 기간 ("&TEXT($C$6,"m/d")&"~"&TEXT($E$6,"m/d")&")  "&TEXT(SUM(N17:N%d),"#,##0")&"원"' % last
+        d['M15'] = '="지난달 ("&TEXT(EOMONTH($C$6,-1),"m월")&")  "&TEXT(SUM(O17:O%d),"#,##0")&"원"' % last
+        d['M16'] = '="누계 ("&TEXT($%s$%s,"yy.m.d")&"~)  "&TEXT(SUM(P17:P%d),"#,##0")&"원"' % (CUM_START_CELL[0], CUM_START_CELL[1:], last)
+        for c in range(13, 27):
+            for r in range(14, last + 1):
+                d.cell(r, c).font = white
+        # 0원 분류는 빼고 개수만큼만 차트에 (이름 범위)
+        for key, cc, vc, adj in (('cur', 'Q', 'R', 'X'), ('prev', 'S', 'T', 'Y'), ('cum', 'U', 'V', 'Z')):
+            cnt = f'MAX(1,COUNT({S}!${adj}${first}:${adj}${last}))'
+            for nm, col in ((f'ch_{key}_cat', cc), (f'ch_{key}_val', vc)):
+                if nm in wb.defined_names:
+                    del wb.defined_names[nm]
+                wb.defined_names[nm] = DefinedName(nm, attr_text=f'OFFSET({S}!${col}${first},0,0,{cnt},1)')
         d._charts = []
-        top = max(rows) + 3                              # 분류표 아래
-        for k, (col, title) in enumerate((('N', '이번 기간 어디에 썼나'), ('O', '지난달 어디에 썼나'))):
+        top = max(rows) + 3
+        for k, (key, tcell) in enumerate((('cur', 'M14'), ('prev', 'M15'), ('cum', 'M16'))):
             ch = DoughnutChart(holeSize=55)
-            ch.title = title
-            ch.add_data(Reference(d, range_string=f"'{DASH_SHEET}'!{col}16:{col}{last}"), titles_from_data=True)
-            ch.set_categories(Reference(d, range_string=f"'{DASH_SHEET}'!M17:M{last}"))
+            s = Series()
+            s.val = NumDataSource(numRef=NumRef(f=f'[0]!ch_{key}_val'))
+            s.cat = AxDataSource(strRef=StrRef(f=f'[0]!ch_{key}_cat'))
+            s.tx = None
+            ch.series.append(s)
+            ch.title = Title(tx=Text(strRef=StrRef(f=f'{S}!${tcell[0]}${tcell[1:]}')), overlay=False)
             ch.dataLabels = DataLabelList()
             ch.dataLabels.showPercent = True
             ch.dataLabels.showVal = ch.dataLabels.showCatName = ch.dataLabels.showSerName = False
