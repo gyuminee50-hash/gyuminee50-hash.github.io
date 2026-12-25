@@ -398,6 +398,60 @@ def _append(ws, when, j, text):
     ws.cell(r, 4).number_format = '#,##0;[Red]-#,##0'
 
 
+# ── 도넛 차트 (이번 기간 / 지난달 분류별) ─────────────────────────────
+# openpyxl은 저장할 때 기존 차트를 못 살리므로, 저장할 때마다 다시 그려 넣는다.
+CHART_COL = 'M'      # 차트용 숨은 계산표 위치 (M:O)
+
+def _charts(wb):
+    try:
+        from openpyxl.chart import DoughnutChart, Reference
+        from openpyxl.chart.label import DataLabelList
+        from openpyxl.styles import Font
+        if DASH_SHEET not in wb.sheetnames:
+            return
+        d = wb[DASH_SHEET]
+        head = next((r for r in range(1, 60) if d.cell(r, 2).value == '분류'), None)
+        if not head:
+            return
+        rows = []
+        for r in range(head + 1, head + 20):
+            v = d.cell(r, 2).value
+            if not v or str(v).startswith('('):
+                break
+            rows.append(r)
+        if not rows:
+            return
+        K = f"'{CARD_SHEET}'"
+        d['M16'], d['N16'], d['O16'] = '분류', '이번 기간', '지난달'
+        for c in ('M16', 'N16', 'O16'):
+            d[c].font = Font(color='FFFFFF', size=8)
+        for i, r in enumerate(rows):
+            rr = 17 + i
+            d[f'M{rr}'] = f'=B{r}'
+            d[f'N{rr}'] = f'=IF(C{r}>0,C{r},NA())'      # 0원은 차트에서 빼기
+            d[f'O{rr}'] = (f'=IFERROR(1/(1/SUMIFS({K}!$D:$D,{K}!$E:$E,B{r},{K}!$A:$A,">="&(EOMONTH($C$6,-2)+1),'
+                           f'{K}!$A:$A,"<="&EOMONTH($C$6,-1))),NA())')
+            for c in 'MNO':
+                d[f'{c}{rr}'].font = Font(color='FFFFFF', size=8)
+        last = 16 + len(rows)
+        d._charts = []
+        top = max(rows) + 3                              # 분류표 아래
+        for k, (col, title) in enumerate((('N', '이번 기간 어디에 썼나'), ('O', '지난달 어디에 썼나'))):
+            ch = DoughnutChart(holeSize=55)
+            ch.title = title
+            ch.add_data(Reference(d, range_string=f"'{DASH_SHEET}'!{col}16:{col}{last}"), titles_from_data=True)
+            ch.set_categories(Reference(d, range_string=f"'{DASH_SHEET}'!M17:M{last}"))
+            ch.dataLabels = DataLabelList()
+            ch.dataLabels.showPercent = True
+            ch.dataLabels.showVal = ch.dataLabels.showCatName = ch.dataLabels.showSerName = False
+            ch.dataLabels.showLeaderLines = False
+            ch.legend.position = 'r'
+            ch.width, ch.height = 12.5, 7.5
+            d.add_chart(ch, f'B{top + k * 16}')
+    except Exception as e:
+        print(f'  [가계부] 차트 생략: {e}')
+
+
 _SETUP_DONE = False
 
 
@@ -455,6 +509,7 @@ def poll(lock=None):
     if n or any('무시' not in m for _, m in done):
         for attempt in range(6):
             try:
+                _charts(wb)
                 wb.save(LEDGER_PATH)
                 break
             except PermissionError:
@@ -478,6 +533,7 @@ def ensure_setup():
     import openpyxl
     wb = openpyxl.load_workbook(LEDGER_PATH)
     if setup(wb):
+        _charts(wb)
         wb.save(LEDGER_PATH)
         return True
     return False
