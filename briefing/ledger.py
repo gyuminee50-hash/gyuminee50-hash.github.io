@@ -317,6 +317,91 @@ def _load_categories(wb):
         CATEGORIES = cats
 
 
+# ── 하나카드: 알림 본문에 결제 금액이 없음 (금액은 알림 제목에만) ──────────
+# 본문: "가게 / 신용(일시불,..) / 12.29 17:39 / 누적이용금액 735,981원"
+# → 금액 = 이번 누적 − 직전 누적. 선결제 알림은 누적에서 빼고, 해외결제는 환율로 추정해 누적에 더해 둠.
+STATE_PATH = Path(__file__).with_name('ledger_state.json')
+_HANA = re.compile(r'(?P<shop>[^/\n|]+?)\s*/\s*신용\([^)]*\)\s*/\s*(?P<mo>\d{1,2})\.(?P<d>\d{1,2})\s+'
+                   r'(?P<h>\d{1,2}):(?P<mi>\d{2})\s*/\s*누적이용금액\s*(?P<cum>[\d,]+)\s*원')
+_HANA_PRE = re.compile(r'([\d,]+)\s*원이?\s*선결제\s*되었')
+_HANA_FX = re.compile(r'(?P<mo>\d{1,2})/(?P<d>\d{1,2})\s+(?P<h>\d{1,2}):(?P<mi>\d{2})\s*/\s*해외\s*/\s*승인\s*/\s*'
+                      r'(?P<cur>[A-Z]{3})\s*(?P<amt>[\d,.]+)\s*/\s*(?P<shop>[^\n|]+)')
+
+
+def _st_load():
+    try:
+        return json.loads(STATE_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+
+
+def _st_save(st):
+    STATE_PATH.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding='utf-8')
+
+
+def _classify(shop, amt, pay='하나카드'):
+    """가게 이름만으로 분류 (AI). 실패하면 '기타'/첫 분류."""
+    try:
+        j = parse_payment(f'{pay} 승인 {amt}원 {shop}')
+        if j and not j.get('skip') and j.get('분류') in CATEGORIES:
+            return j['분류']
+    except Exception:
+        pass
+    return '기타' if '기타' in CATEGORIES else CATEGORIES[-1]
+
+
+def _hana_parse(text, num, st):
+    """하나카드 본문 형식이면 dict, 아니면 None. st(상태)는 호출한 쪽이 저장."""
+    done = st.setdefault('done', {})
+    key = str(num)
+    m = _HANA_PRE.search(text)
+    if m and '선결제' in text:
+        if key not in done:
+            st['hana_cum'] = st.get('hana_cum', 0) - int(m.group(1).replace(',', ''))
+            done[key] = 0
+        return {'skip': True}
+    m = _HANA_FX.search(text)
+    if m:
+        amt = done.get(key)
+        if amt is None:
+            try:
+                import quotes
+                rate = quotes.usd_krw() if m['cur'] == 'USD' else None
+            except Exception:
+                rate = None
+            if not rate:
+                return None
+            amt = round(float(m['amt'].replace(',', '')) * rate * 1.0125)   # 해외수수료 약 1.25% 포함 추정
+            st['hana_cum'] = st.get('hana_cum', 0) + amt
+            done[key] = amt
+        shop = m['shop'].strip()
+        return {'종류': '승인', '금액': amt, '가게': shop, '결제수단': '하나카드', '분류': _classify(shop, amt),
+                '월': int(m['mo']), '일': int(m['d']), '시': int(m['h']), '분': int(m['mi']),
+                '메모': f"해외 {m['cur']} {m['amt']} (원화 추정)"}
+    m = _HANA.search(text)
+    if not m:
+        return None
+    cum = int(m['cum'].replace(',', ''))
+    amt = done.get(key)
+    if amt is None:
+        t = re.search(r'(?:결제|승인)\s*([\d,]+)\s*원', text)          # 제목까지 오면 그 금액 사용
+        last, last_mo = st.get('hana_cum'), st.get('hana_mo')
+        if t:
+            amt = int(t.group(1).replace(',', ''))
+        elif last is not None and cum > last:
+            amt = cum - last
+        elif last_mo is not None and int(m['mo']) != last_mo:            # 새 결제 기간 → 누적 초기화
+            amt = cum
+        else:
+            return None
+        st['hana_cum'], st['hana_mo'] = cum, int(m['mo'])
+        done[key] = amt
+    shop = re.sub(r'^\(주\)|^주식회사|\(주\)$', '', m['shop'].strip()).strip()
+    return {'종류': '승인', '금액': amt, '가게': shop, '결제수단': '하나카드', '분류': _classify(shop, amt),
+            '월': int(m['mo']), '일': int(m['d']), '시': int(m['h']), '분': int(m['mi']),
+            '메모': '' if re.search(r'(?:결제|승인)\s*[\d,]+\s*원', text) else '금액=누적이용금액 차이'}
+
+
 def parse_payment(text):
     # '모든 알림'으로 받으므로 금액 없는 알림·안내/광고는 AI 호출 없이 바로 무시
     if not re.search(r'[\d,]+\s*원|FBS출금', text) or (_NOTICE.search(text) and '누적이용금액' not in text):
@@ -391,7 +476,7 @@ def _append(ws, when, j, text):
     while r > 2 and ws.cell(r - 1, 1).value is None:
         r -= 1
     vals = [when.date(), when.strftime('%H:%M'), j.get('가게', ''), j['금액'], j['분류'],
-            j.get('결제수단', ''), '취소' if j['금액'] < 0 else ('자동충전(=사용 추정)' if j.get('충전') else ''), text.replace('\n', ' ')[:300]]
+            j.get('결제수단', ''), '취소' if j['금액'] < 0 else ('자동충전(=사용 추정)' if j.get('충전') else j.get('메모', '')), text.replace('\n', ' ')[:300]]
     for c, v in enumerate(vals, 1):
         ws.cell(r, c, v)
     ws.cell(r, 1).number_format = 'yyyy-mm-dd'
@@ -523,10 +608,11 @@ def poll(lock=None):
     ws = wb[CARD_SHEET]
     _load_categories(wb)
     done, n = [], 0
-    for it in issues:
+    st = _st_load()
+    for it in sorted(issues, key=lambda i: i['number']):
         text = (it.get('body') or '').strip()
         try:
-            j = parse_payment(text)
+            j = _hana_parse(text, it['number'], st) or parse_payment(text)
         except Exception as e:
             print(f'  [가계부] 해석 오류(다음에 재시도): {e}')
             continue
@@ -557,6 +643,7 @@ def poll(lock=None):
         else:
             print('  [가계부] 저장 실패 — 이슈 유지, 다음에 재시도')
             return 0
+    _st_save(st)
     for num, msg in done:
         try:
             trade_inbox._close(num, msg)
