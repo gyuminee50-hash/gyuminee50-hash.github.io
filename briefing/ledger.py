@@ -215,7 +215,7 @@ def _budget_block(d, Font, PatternFill, Alignment, box, navy, yellow, hdr_font):
 
 # ── 월별 표: 지난 2달 ~ 앞으로 3달, 오래된 달 → 미래 순 (기록 시작 2026-12 이전은 안 보임) ──
 MONTHS_LABEL = '월별 (지난달 → 앞으로)'
-LEDGER_START = '2026,12,1'
+LEDGER_START = '2027,1,1'
 
 
 def _month_table(d, Font, PatternFill):
@@ -336,6 +336,7 @@ def _load_categories(wb):
 # 본문: "가게 / 신용(일시불,..) / 12.29 17:39 / 누적이용금액 735,981원"
 # → 금액 = 이번 누적 − 직전 누적. 선결제 알림은 누적에서 빼고, 해외결제는 환율로 추정해 누적에 더해 둠.
 STATE_PATH = Path(__file__).with_name('ledger_state.json')
+LEDGER_FROM = datetime.date(2027, 1, 1)      # 진짜 가계부 시작일 (이전 알림은 기록 안 함)
 _HANA = re.compile(r'(?P<shop>[^/\n|]+?)\s*/\s*신용\([^)]*\)\s*/\s*(?P<mo>\d{1,2})\.(?P<d>\d{1,2})\s+'
                    r'(?P<h>\d{1,2}):(?P<mi>\d{2})\s*/\s*누적이용금액\s*(?P<cum>[\d,]+)\s*원')
 _HANA_PRE = re.compile(r'([\d,]+)\s*원이?\s*선결제\s*되었')
@@ -388,6 +389,7 @@ def _hana_parse(text, num, st):
                 return None
             amt = round(float(m['amt'].replace(',', '')) * rate * 1.0125)   # 해외수수료 약 1.25% 포함 추정
             st['hana_cum'] = st.get('hana_cum', 0) + amt
+            st['fx_pending'] = True                      # 다음 차액 계산에 오차가 섞일 수 있음
             done[key] = amt
         shop = m['shop'].strip()
         return {'종류': '승인', '금액': amt, '가게': shop, '결제수단': '하나카드', '분류': _classify(shop, amt),
@@ -397,24 +399,29 @@ def _hana_parse(text, num, st):
     if not m:
         return None
     cum = int(m['cum'].replace(',', ''))
-    amt = done.get(key)
+    mo = int(m['mo'])
+    amt, memo = done.get(key), st.setdefault('memo', {}).get(key, '')
     if amt is None:
-        t = re.search(r'(?:결제|승인)\s*([\d,]+)\s*원', text)          # 제목까지 오면 그 금액 사용
+        # 1) 알림 제목까지 오면 그 금액이 정답 (누적 금액은 빼고 찾음)
+        rest = re.sub(r'누적이용금액\s*[\d,]+\s*원', '', text)
+        t = re.findall(r'(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)\s*원', rest)
         last, last_mo = st.get('hana_cum'), st.get('hana_mo')
         if t:
-            amt = int(t.group(1).replace(',', ''))
+            amt = int(t[0].replace(',', ''))
+        elif last_mo is not None and mo != last_mo:          # 새 달(1일) → 누적이 0부터 다시
+            amt, memo = cum, '금액=누적이용금액 (새 달 첫 결제)'
         elif last is not None and cum > last:
-            amt = cum - last
-        elif last_mo is not None and int(m['mo']) != last_mo:            # 새 결제 기간 → 누적 초기화
-            amt = cum
+            amt, memo = cum - last, '금액=누적이용금액 차이'
+            if st.pop('fx_pending', False):
+                memo = '⚠️ 해외결제 추정 때문에 금액이 조금 틀릴 수 있음 — 하나카드 앱 금액 확인'
         else:
             return None
-        st['hana_cum'], st['hana_mo'] = cum, int(m['mo'])
+        st['hana_cum'], st['hana_mo'] = cum, mo
         done[key] = amt
+        st['memo'][key] = memo
     shop = re.sub(r'^\(주\)|^주식회사|\(주\)$', '', m['shop'].strip()).strip()
     return {'종류': '승인', '금액': amt, '가게': shop, '결제수단': '하나카드', '분류': _classify(shop, amt),
-            '월': int(m['mo']), '일': int(m['d']), '시': int(m['h']), '분': int(m['mi']),
-            '메모': '' if re.search(r'(?:결제|승인)\s*[\d,]+\s*원', text) else '금액=누적이용금액 차이'}
+            '월': mo, '일': int(m['d']), '시': int(m['h']), '분': int(m['mi']), '메모': memo}
 
 
 def parse_payment(text):
@@ -658,6 +665,9 @@ def poll(lock=None):
             done.append((it['number'], '결제 아님 — 무시'))
             continue
         when = _when(j, it['created_at'])
+        if when.date() < LEDGER_FROM:
+            done.append((it['number'], '가계부 시작(2027-01-01) 전 — 기록 안 함'))
+            continue
         if _is_dup(ws, when, j['금액'], 59 if j.get('충전') else 600):
             done.append((it['number'], '중복 알림 — 무시'))
             continue
