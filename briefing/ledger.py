@@ -275,12 +275,17 @@ _PROMPT = """아래는 한국 카드/간편결제 앱의 휴대폰 알림이다.
 {text}"""
 
 
+RECORD_SETTLE = False   # 친구한테 받은 돈(카카오페이→계좌 입금)은 기록 안 함 (2026-12-30 사용자 결정)
+
+
 def _kakao_charge(text):
     """KB스타뱅킹 '출금 … 카카오페이 FBS출금 10,000' = 카카오페이 자동충전 → 그만큼 쓴 걸로 기록.
     카카오페이는 결제 알림이 따로 안 와서 충전액을 지출로 본다 (충전 단위 1만원이라 시차만 조금 있음).
     카카오페이가 아닌 은행 출금(이체 등)은 지출 아님 → 무시."""
     m = re.search(r'입금\(?\s*([\d,]+)', text)
     if m and '카카오' in text and '출금' not in text and not re.search(r'승인|결제', text):
+        if not RECORD_SETTLE:
+            return {'skip': True}
         # 카카오페이 → 국민 계좌로 옮긴 돈 = 친구한테 받은 정산 → 마이너스로 기록 (분류는 poll에서 원래 결제에 맞춤)
         amt = int(m.group(1).replace(',', ''))
         j = {'종류': '취소', '금액': -amt, '가게': '정산 받음 (카카오페이)', '결제수단': '카카오페이',
