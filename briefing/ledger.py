@@ -279,6 +279,16 @@ def _kakao_charge(text):
     """KB스타뱅킹 '출금 … 카카오페이 FBS출금 10,000' = 카카오페이 자동충전 → 그만큼 쓴 걸로 기록.
     카카오페이는 결제 알림이 따로 안 와서 충전액을 지출로 본다 (충전 단위 1만원이라 시차만 조금 있음).
     카카오페이가 아닌 은행 출금(이체 등)은 지출 아님 → 무시."""
+    m = re.search(r'입금\(?\s*([\d,]+)', text)
+    if m and '카카오' in text and '출금' not in text and not re.search(r'승인|결제', text):
+        # 카카오페이 → 국민 계좌로 옮긴 돈 = 친구한테 받은 정산 → 마이너스로 기록 (분류는 poll에서 원래 결제에 맞춤)
+        amt = int(m.group(1).replace(',', ''))
+        j = {'종류': '취소', '금액': -amt, '가게': '정산 받음 (카카오페이)', '결제수단': '카카오페이',
+             '분류': '기타', '정산': True}
+        t = re.search(r'(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})', text)
+        if t:
+            j.update(월=int(t[1]), 일=int(t[2]), 시=int(t[3]), 분=int(t[4]))
+        return j
     if '출금' not in text or re.search(r'승인|결제', text):
         return None
     if '카카오' not in text:
@@ -404,7 +414,7 @@ def _hana_parse(text, num, st):
 
 def parse_payment(text):
     # '모든 알림'으로 받으므로 금액 없는 알림·안내/광고는 AI 호출 없이 바로 무시
-    if not re.search(r'[\d,]+\s*원|FBS출금', text) or (_NOTICE.search(text) and '누적이용금액' not in text):
+    if not re.search(r'[\d,]+\s*원|[입출]금\(?\s*[\d,]+', text) or (_NOTICE.search(text) and '누적이용금액' not in text):
         return {'skip': True}
     kc = _kakao_charge(text)
     if kc:
@@ -457,12 +467,30 @@ def _is_dup(ws, when, amount, window=600):
     return False
 
 
+def _settle_target(ws, j):
+    """정산 받은 돈 → 최근 7일 안에 그 금액보다 큰 결제 중 가장 최근 것의 분류로 (예: 술값 나눠 받음)."""
+    amt = -j['금액']
+    best = None
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        if not row[0] or not isinstance(row[3], (int, float)) or row[3] <= amt:
+            continue
+        dt = row[0].date() if hasattr(row[0], 'date') else row[0]
+        if (datetime.date.today() - dt).days <= 7:
+            best = row
+    if best:
+        j['분류'] = best[4] if best[4] in CATEGORIES else j['분류']
+        j['메모'] = f'← {best[2]} {best[3]:,}원 정산 받음'
+
+
 def _normalize(ws, j):
     pay = j.get('결제수단') or ''
     j['결제수단'] = ('카카오페이' if '카카오' in pay else '하나카드' if '하나' in pay
                    else 'KB국민카드' if ('KB' in pay.upper() or '국민' in pay) else pay or '기타')
     # 같은 가게를 전에 기록한 분류가 있으면 그걸 따름 (엑셀에서 고친 분류가 학습됨)
     shop = re.sub(r'\s', '', j.get('가게') or '')
+    if j.get('정산'):
+        _settle_target(ws, j)
+        return j
     if shop:
         for row in ws.iter_rows(min_row=2, values_only=True):
             if row[2] and re.sub(r'\s', '', str(row[2])) == shop and row[4] in CATEGORIES:
@@ -476,7 +504,7 @@ def _append(ws, when, j, text):
     while r > 2 and ws.cell(r - 1, 1).value is None:
         r -= 1
     vals = [when.date(), when.strftime('%H:%M'), j.get('가게', ''), j['금액'], j['분류'],
-            j.get('결제수단', ''), '취소' if j['금액'] < 0 else ('자동충전(=사용 추정)' if j.get('충전') else j.get('메모', '')), text.replace('\n', ' ')[:300]]
+            j.get('결제수단', ''), j.get('메모') or '취소' if j['금액'] < 0 else ('자동충전(=사용 추정)' if j.get('충전') else j.get('메모', '')), text.replace('\n', ' ')[:300]]
     for c, v in enumerate(vals, 1):
         ws.cell(r, c, v)
     ws.cell(r, 1).number_format = 'yyyy-mm-dd'
